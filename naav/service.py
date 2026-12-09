@@ -945,7 +945,9 @@ class Service:
             raise
 
     def get_pc(self, user, pc_id):
-        row = self.pc(user, pc_id)
+        row = self.pc(user, pc_id, ready=False)
+        if not row["handle"]:
+            return self.pc_view(row)  # still being made: nothing to ask the backend yet
         info = self.guarded(row, lambda: self.backend.info(row["handle"]))
         state = str(info.get("status") or info.get("state") or "").lower()
         if state:

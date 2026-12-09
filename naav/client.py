@@ -1,10 +1,10 @@
 """Naav Python client for bots and agents. Standard library only.
 
-    from naav.client import Naav
-    naav = Naav("https://naav.example.com", "nv_live_...")
-    pc = naav.create_pc(cpu=1, memory_gib=2, ttl=3600)
-    print(naav.run(pc["id"], "uname -a")["stdout"])
-    naav.delete_pc(pc["id"])
+from naav.client import Naav
+naav = Naav("https://naav.example.com", "nv_live_...")
+pc = naav.create_pc(cpu=1, memory_gib=2, ttl=3600)
+print(naav.run(pc["id"], "uname -a")["stdout"])
+naav.delete_pc(pc["id"])
 """
 
 import json
@@ -29,7 +29,9 @@ class Naav:
 
     def request(self, method, path, body=None, raw=None):
         data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-        headers = {"Content-Type": "application/octet-stream" if raw is not None else "application/json"}
+        headers = {
+            "Content-Type": "application/octet-stream" if raw is not None else "application/json"
+        }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
@@ -57,7 +59,13 @@ class Naav:
 
     # PCs
     def create_pc(self, *, cpu=1, memory_gib=2, ttl=3600, disposable=False, name="bot-pc"):
-        body = {"cpu": cpu, "memoryGiB": memory_gib, "ttl": ttl, "disposable": disposable, "name": name}
+        body = {
+            "cpu": cpu,
+            "memoryGiB": memory_gib,
+            "ttl": ttl,
+            "disposable": disposable,
+            "name": name,
+        }
         return self.request("POST", "/v1/pcs", body)
 
     def list_pcs(self):
@@ -84,6 +92,23 @@ class Naav:
 
     def extend(self, pc_id, ttl=3600):
         return self.request("POST", f"/v1/pcs/{pc_id}/extend", {"ttl": ttl})
+
+    def jobs(self, pc_id):
+        return self.request("GET", f"/v1/pcs/{pc_id}/jobs")["jobs"]
+
+    def cancel_job(self, pc_id, job_id):
+        return self.request("POST", f"/v1/pcs/{pc_id}/jobs/{job_id}/cancel", {})
+
+    def usage(self, pc_id):
+        return self.request("GET", f"/v1/pcs/{pc_id}/usage")
+
+    def desktop_url(self, pc_id):
+        """Starts the desktop. The URL needs the cookie a browser gets from the dashboard."""
+        return self.url + self.request("POST", f"/v1/pcs/{pc_id}/desktop", {})["url"]
+
+    # Billing
+    def billing(self):
+        return self.request("GET", "/v1/billing")
 
     def delete_pc(self, pc_id):
         return self.request("DELETE", f"/v1/pcs/{pc_id}")

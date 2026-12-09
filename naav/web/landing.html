@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naav — cloud Linux PCs for people and bots</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  header, section, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; height: 72px; }
+  nav { display: flex; gap: 22px; align-items: center; }
+  nav a { color: var(--dim); }
+  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding: 56px 24px 72px; }
+  .hero h1 { font-size: 46px; margin: 0 0 18px; letter-spacing: -.02em; }
+  .hero p { font-size: 18px; color: var(--dim); margin: 0 0 28px; max-width: 480px; }
+  .term { background: #0a0d11; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 20px 60px #0008; }
+  .term .bar { display: flex; gap: 7px; padding: 11px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .term .bar i { width: 11px; height: 11px; border-radius: 50%; background: #333b47; display: block; }
+  .term pre { border: 0; border-radius: 0; padding: 18px; font-size: 13px; line-height: 1.7; }
+  .c { color: #6b7686; } .g { color: var(--ok); } .y { color: var(--warn); }
+  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding-bottom: 72px; }
+  .features div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .features h3 { margin: 0 0 8px; font-size: 16px; }
+  .features p { margin: 0; color: var(--dim); font-size: 14.5px; }
+  h2.section { font-size: 28px; margin: 0 0 22px; }
+  .pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding-bottom: 80px; }
+  .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+  .plan.hot { border-color: var(--accent); }
+  .plan .price { font-size: 30px; font-weight: 700; margin: 8px 0 2px; }
+  .plan ul { padding-left: 18px; color: var(--dim); margin: 14px 0 0; }
+  footer { color: var(--dim); font-size: 13.5px; padding: 28px 24px 40px; border-top: 1px solid var(--line); }
+  @media (max-width: 860px) { nav a:not(.btn), nav .btn:last-child { display: none; } .hero, .features, .pricing { grid-template-columns: 1fr; } .hero h1 { font-size: 36px; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+  <nav><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="/docs">API docs</a><a class="btn ghost" href="/app">Sign in</a><a class="btn" href="/app?signup=1">Start free</a></nav>
+</header>
+
+<section class="hero">
+  <div>
+    <h1>A Linux PC in the cloud, in one API call.</h1>
+    <p>Naav gives people and bots their own Linux machines: a shell, Docker, files, background jobs and a full desktop in the browser. Pay only while it runs.</p>
+    <div class="row"><a class="btn" href="/app?signup=1" id="cta">Start free</a><a class="btn ghost" href="/docs">Read the API</a></div>
+  </div>
+  <div class="term">
+    <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="c"># create a PC for your bot</span>
+$ curl -X POST https://naav.example/v1/pcs \
+    -H "Authorization: Bearer nv_live_…" \
+    -d '{"cpu":2,"memoryGiB":4,"ttl":3600}'
+<span class="g">{"id":"pc_7f3a…","status":"running"}</span>
+
+<span class="c"># run anything on it</span>
+$ curl -X POST …/v1/pcs/pc_7f3a…/exec \
+    -d '{"command":"docker run hello-world"}'
+<span class="y">Hello from Docker!</span></pre>
+  </div>
+</section>
+
+<section id="features" class="features">
+  <div><h3>Real VMs, not toys</h3><p>Each PC is a KVM virtual machine with its own kernel, Debian 13, Docker, Node, Python, Chromium and build tools ready.</p></div>
+  <div><h3>Built for bots</h3><p>API keys, a JSON REST API, a Python SDK and a Telegram bot example. Agents get a machine they can break.</p></div>
+  <div><h3>Desktop in the browser</h3><p>Open the full graphical desktop of any PC in one click, through a private, signed-in tunnel.</p></div>
+  <div><h3>Keep or throw away</h3><p>Stop a PC and keep its disk for later, or make it throwaway and it disappears when time runs out.</p></div>
+  <div><h3>Files and jobs</h3><p>Upload and download files, start long jobs in the background, read their logs after they finish.</p></div>
+  <div><h3>Per-minute billing</h3><p>Prepaid credit charged by the minute while a PC runs. Stopped PCs cost nothing. Top up with UPI or cards.</p></div>
+</section>
+
+<section id="pricing">
+  <h2 class="section">Simple pricing</h2>
+  <div class="pricing">
+    <div class="plan"><b>Small</b><div class="price" data-size="0">–</div><div class="dim" data-spec="0"></div><ul><li>Bots and scripts</li><li>Per-minute billing</li></ul></div>
+    <div class="plan hot"><b>Medium</b><div class="price" data-size="1">–</div><div class="dim" data-spec="1"></div><ul><li>Builds and Docker</li><li>Browser desktop</li></ul></div>
+    <div class="plan"><b>Free start</b><div class="price" id="bonus">–</div><div class="dim">credit on signup</div><ul><li>Try every feature</li><li>No card needed</li></ul></div>
+  </div>
+</section>
+
+<footer>Naav runs on <a href="https://github.com/Microck/raft">Raft</a>, open-source self-hosted Linux workspaces. Prices are set by this server's operator.</footer>
+<script>
+fetch("/v1/pricing").then((r) => r.json()).then((p) => {
+  if (!p.billing) { document.getElementById("pricing").remove(); return; }
+  p.sizes.slice(0, 2).forEach((s, i) => {
+    document.querySelector(`[data-size="${i}"]`).innerHTML = `${s.perHourText}<span class="dim" style="font-size:15px">/hour</span>`;
+    document.querySelector(`[data-spec="${i}"]`).textContent = `${s.cpu} CPU · ${s.memoryGiB} GiB RAM`;
+  });
+  document.getElementById("bonus").textContent = p.signupCreditText;
+  if (p.signupCredit > 0) document.getElementById("cta").textContent = `Get ${p.signupCreditText} free credit`;
+});
+</script>
+</body>
+</html>

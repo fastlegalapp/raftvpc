@@ -11,7 +11,7 @@ Environment=NAAV_HOST=127.0.0.1
 Environment=NAAV_PORT=8080
 Environment=NAAV_DB=/var/lib/naav/naav.db
 Environment=NAAV_VM=1
-ExecStart=/usr/bin/python3 /opt/raft/naav/server.py
+ExecStart=/usr/bin/python3 -m naav
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true

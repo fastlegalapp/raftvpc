@@ -1,0 +1,956 @@
+"""Naav business logic: accounts, keys, PCs, billing, admin."""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .config import MICRO, money
+from .errors import ApiError
+
+PBKDF2_ROUNDS = 310_000
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MIN_RUNTIME = 600  # a PC may start only if the balance covers this many seconds
+
+
+def now():
+    return int(time.time())
+
+
+def new_id(prefix):
+    return f"{prefix}_{secrets.token_hex(8)}"
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ROUNDS)
+    return f"pbkdf2${PBKDF2_ROUNDS}${salt.hex()}${digest.hex()}"
+
+
+def check_password(password, stored):
+    try:
+        _, rounds, salt, digest = stored.split("$")
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt), int(rounds)
+        )
+        return hmac.compare_digest(candidate.hex(), digest)
+    except ValueError:
+        return False
+
+
+def token_hash(token):
+    # Tokens are 256-bit random values, so a fast hash is enough to store them.
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class RateLimiter:
+    def __init__(self, per_minute):
+        self.per_minute = per_minute
+        self.buckets = {}
+        self.lock = threading.Lock()
+
+    def allow(self, key):
+        if self.per_minute <= 0:
+            return True
+        with self.lock:
+            tokens, last = self.buckets.get(key, (self.per_minute, time.monotonic()))
+            current = time.monotonic()
+            tokens = min(self.per_minute, tokens + (current - last) * self.per_minute / 60)
+            allowed = tokens >= 1
+            self.buckets[key] = (tokens - 1 if allowed else tokens, current)
+            return allowed
+
+
+class Service:
+    def __init__(self, store, backend, config, mailer, payments, desktops):
+        self.store = store
+        self.backend = backend
+        self.config = config
+        self.mailer = mailer
+        self.payments = payments
+        self.desktops = desktops
+        self.limiter = RateLimiter(config["rate_per_minute"])
+        self.login_limiter = RateLimiter(config["login_per_minute"])
+        self.create_lock = threading.Lock()
+
+    def fmt(self, micro):
+        return money(micro, self.config["currency"])
+
+    # ------------------------------------------------------------ accounts
+
+    def check_login_rate(self, client):
+        if not self.login_limiter.allow(client):
+            raise ApiError(429, "rate_limited", "too many attempts; wait a minute")
+
+    def signup(self, body, client="?"):
+        self.check_login_rate(client)
+        if not self.config["signup_open"]:
+            raise ApiError(403, "signup_closed", "signup is closed on this server")
+        email = str(body.get("email", "")).strip().lower()
+        password = str(body.get("password", ""))
+        if not EMAIL.match(email) or len(email) > 254:
+            raise ApiError(400, "bad_email", "a valid email is required")
+        if len(password) < 8:
+            raise ApiError(400, "weak_password", "password must have at least 8 characters")
+        user_id = new_id("usr")
+        bonus = self.config["signup_credit"] if self.config["billing"] else 0
+        with self.store.tx():
+            if self.store.one("SELECT 1 FROM users WHERE email = ?", email):
+                raise ApiError(409, "email_taken", "an account with this email exists")
+            first = self.store.one("SELECT COUNT(*) AS n FROM users")["n"] == 0
+            self.store.run(
+                "INSERT INTO users (id, email, password, is_admin, verified, balance, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                user_id, email, hash_password(password), int(first),
+                int(first or not self.config["require_verify"]), bonus, now(),
+            )  # fmt: skip
+            if bonus:
+                self.ledger(user_id, bonus, "signup_bonus", None)
+        self.store.audit(user_id, "signup")
+        self.send_verification(user_id, email)
+        key = self.issue_key(user_id, "default", "api")
+        return {"user": self.user_view(user_id), "apiKey": key}
+
+    def login(self, body, client="?"):
+        self.check_login_rate(client)
+        email = str(body.get("email", "")).strip().lower()
+        user = self.store.one("SELECT * FROM users WHERE email = ?", email)
+        if not user or not check_password(str(body.get("password", "")), user["password"]):
+            raise ApiError(401, "bad_login", "wrong email or password")
+        if user["disabled"]:
+            raise ApiError(403, "disabled", "this account is disabled")
+        self.store.audit(user["id"], "login")
+        token = self.issue_key(user["id"], "dashboard", "session", ttl=7 * 86400)
+        return {"user": self.user_view(user["id"]), "token": token}
+
+    def logout(self, user):
+        self.store.run("DELETE FROM api_keys WHERE id = ? AND kind = 'session'", user["key_id"])
+        return {"loggedOut": True}
+
+    def email_token(self, user_id, kind, ttl):
+        token = secrets.token_urlsafe(32)
+        self.store.run(
+            "INSERT INTO email_tokens VALUES (?, ?, ?, ?, 0)",
+            token_hash(token),
+            user_id,
+            kind,
+            now() + ttl,
+        )
+        return token
+
+    def use_email_token(self, token, kind):
+        with self.store.tx():
+            row = self.store.one(
+                "SELECT * FROM email_tokens WHERE hash = ? AND kind = ?",
+                token_hash(str(token)),
+                kind,
+            )
+            if not row or row["used"] or row["expires_at"] < now():
+                raise ApiError(400, "bad_token", "this link is invalid or has expired")
+            self.store.run("UPDATE email_tokens SET used = 1 WHERE hash = ?", row["hash"])
+        return row["user_id"]
+
+    def send_verification(self, user_id, email):
+        user = self.store.one("SELECT verified FROM users WHERE id = ?", user_id)
+        if user["verified"]:
+            return
+        token = self.email_token(user_id, "verify", 3 * 86400)
+        link = f"{self.config['public_url']}/app?verify={token}"
+        self.mailer.send(
+            email,
+            "Confirm your Naav email",
+            f"Welcome to Naav.\n\nConfirm your email to start creating PCs:\n{link}\n\n"
+            "The link works for 3 days. If you did not sign up, ignore this email.",
+        )
+
+    def resend_verification(self, user):
+        if user["verified"]:
+            return {"verified": True}
+        self.send_verification(user["id"], user["email"])
+        return {"sent": True}
+
+    def verify(self, body):
+        user_id = self.use_email_token(body.get("token", ""), "verify")
+        self.store.run("UPDATE users SET verified = 1 WHERE id = ?", user_id)
+        self.store.audit(user_id, "email.verify")
+        return {"verified": True}
+
+    def forgot(self, body, client="?"):
+        self.check_login_rate(client)
+        email = str(body.get("email", "")).strip().lower()
+        user = self.store.one("SELECT * FROM users WHERE email = ?", email)
+        if user and not user["disabled"]:
+            token = self.email_token(user["id"], "reset", 3600)
+            link = f"{self.config['public_url']}/app?reset={token}"
+            self.mailer.send(
+                email,
+                "Reset your Naav password",
+                f"Someone asked to reset your Naav password.\n\nChoose a new one here:\n{link}\n\n"
+                "The link works for one hour. If it was not you, ignore this email.",
+            )
+            self.store.audit(user["id"], "password.forgot")
+        # Same answer either way, so the endpoint does not reveal who has an account.
+        return {"sent": True}
+
+    def reset(self, body):
+        password = str(body.get("password", ""))
+        if len(password) < 8:
+            raise ApiError(400, "weak_password", "password must have at least 8 characters")
+        user_id = self.use_email_token(body.get("token", ""), "reset")
+        self.store.run(
+            "UPDATE users SET password = ?, verified = 1 WHERE id = ?",
+            hash_password(password),
+            user_id,
+        )
+        # A reset may follow a stolen password: sign every browser out.
+        self.store.run("DELETE FROM api_keys WHERE user_id = ? AND kind = 'session'", user_id)
+        self.store.audit(user_id, "password.reset")
+        return {"reset": True}
+
+    def change_password(self, user, body):
+        if not check_password(str(body.get("current", "")), user["password"]):
+            raise ApiError(403, "bad_login", "current password is wrong")
+        password = str(body.get("password", ""))
+        if len(password) < 8:
+            raise ApiError(400, "weak_password", "password must have at least 8 characters")
+        self.store.run(
+            "UPDATE users SET password = ? WHERE id = ?", hash_password(password), user["id"]
+        )
+        self.store.run(
+            "DELETE FROM api_keys WHERE user_id = ? AND kind = 'session' AND id != ?",
+            user["id"],
+            user["key_id"],
+        )
+        self.store.audit(user["id"], "password.change")
+        return {"changed": True}
+
+    def issue_key(self, user_id, name, kind, ttl=None):
+        prefix = "nv_live_" if kind == "api" else "nv_sess_"
+        token = prefix + secrets.token_urlsafe(32)
+        self.store.run(
+            "INSERT INTO api_keys VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+            new_id("key"), user_id, name[:64], token[:14], token_hash(token), kind,
+            now() + ttl if ttl else None, now(),
+        )  # fmt: skip
+        return token
+
+    def authenticate(self, header):
+        if not header or not header.startswith("Bearer "):
+            raise ApiError(401, "unauthorized", "send Authorization: Bearer <api key>")
+        key = self.store.one(
+            "SELECT * FROM api_keys WHERE hash = ?", token_hash(header[7:].strip())
+        )
+        if not key or (key["expires_at"] and key["expires_at"] < now()):
+            raise ApiError(401, "unauthorized", "invalid or expired key")
+        user = self.store.one("SELECT * FROM users WHERE id = ?", key["user_id"])
+        if user["disabled"]:
+            raise ApiError(403, "disabled", "this account is disabled")
+        if not self.limiter.allow(key["user_id"]):
+            raise ApiError(429, "rate_limited", "too many requests; slow down")
+        self.store.run("UPDATE api_keys SET last_used_at = ? WHERE id = ?", now(), key["id"])
+        user["key_id"] = key["id"]
+        user["key_kind"] = key["kind"]
+        return user
+
+    def user_view(self, user_id):
+        user = self.store.one("SELECT * FROM users WHERE id = ?", user_id)
+        return {
+            "id": user["id"],
+            "email": user["email"],
+            "admin": bool(user["is_admin"]),
+            "verified": bool(user["verified"]),
+            "disabled": bool(user["disabled"]),
+            "createdAt": user["created_at"],
+            "balance": user["balance"] / MICRO,
+            "balanceText": self.fmt(user["balance"]),
+            "limits": self.limits(user),
+            "verificationRequired": self.config["require_verify"],
+            "billing": self.config["billing"],
+        }
+
+    def limits(self, user):
+        return {
+            "maxPcs": user.get("max_pcs") or self.config["max_pcs"],
+            "maxCpu": self.config["max_cpu"],
+            "maxMemoryGiB": self.config["max_memory_gib"],
+            "maxTtl": self.config["max_ttl"],
+        }
+
+    def list_keys(self, user):
+        rows = self.store.all(
+            "SELECT * FROM api_keys WHERE user_id = ? AND kind = 'api' ORDER BY created_at",
+            user["id"],
+        )
+        return [
+            {"id": r["id"], "name": r["name"], "prefix": r["prefix"], "kind": r["kind"],
+             "createdAt": r["created_at"], "lastUsedAt": r["last_used_at"]}
+            for r in rows
+        ]  # fmt: skip
+
+    def create_key(self, user, body):
+        name = str(body.get("name") or "bot")
+        token = self.issue_key(user["id"], name, "api")
+        self.store.audit(user["id"], "key.create", {"name": name})
+        return {"apiKey": token, "note": "store it now; it is not shown again"}
+
+    def delete_key(self, user, key_id):
+        cursor = self.store.run(
+            "DELETE FROM api_keys WHERE id = ? AND user_id = ?", key_id, user["id"]
+        )
+        if cursor.rowcount == 0:
+            raise ApiError(404, "not_found", "no such key")
+        self.store.audit(user["id"], "key.delete", {"id": key_id})
+        return {"deleted": key_id}
+
+    # ------------------------------------------------------------ billing
+
+    def rate(self, cpu, memory_gib):
+        """Price of one running hour, in micro units."""
+        return cpu * self.config["price_cpu_hour"] + memory_gib * self.config["price_gib_hour"]
+
+    def ledger(self, user_id, amount, kind, reference):
+        self.store.run(
+            "INSERT INTO ledger (user_id, amount, kind, reference, at) VALUES (?, ?, ?, ?, ?)",
+            user_id, amount, kind, reference, now(),
+        )  # fmt: skip
+
+    def require_funds(self, user, cpu, memory_gib):
+        if not self.config["billing"]:
+            return
+        needed = self.rate(cpu, memory_gib) * MIN_RUNTIME // 3600
+        balance = self.store.one("SELECT balance FROM users WHERE id = ?", user["id"])["balance"]
+        if balance < needed:
+            raise ApiError(
+                402,
+                "insufficient_credit",
+                f"balance {self.fmt(balance)} is too low; add credit (this PC needs at least "
+                f"{self.fmt(needed)} for 10 minutes)",
+            )
+
+    def charge(self, pc, until):
+        """Charge a running PC's usage up to `until` (Unix time)."""
+        start = pc["metered_at"] or until
+        seconds = until - start
+        if seconds <= 0:
+            return 0
+        amount = (
+            self.rate(pc["cpu"], pc["memory_gib"]) * seconds // 3600
+            if self.config["billing"]
+            else 0
+        )
+        day = time.strftime("%Y-%m-%d", time.gmtime(until))
+        with self.store.tx():
+            self.store.run(
+                "UPDATE pcs SET metered_at = ?, cost = cost + ? WHERE id = ?",
+                until,
+                amount,
+                pc["id"],
+            )
+            self.store.run(
+                "UPDATE users SET balance = balance - ? WHERE id = ?", amount, pc["user_id"]
+            )
+            self.store.run(
+                "INSERT INTO usage_daily VALUES (?, ?, ?, ?, ?) ON CONFLICT(pc_id, day) DO UPDATE "
+                "SET seconds = seconds + excluded.seconds, amount = amount + excluded.amount",
+                pc["user_id"], pc["id"], day, seconds, amount,
+            )  # fmt: skip
+        pc["metered_at"] = until
+        return amount
+
+    def settle(self, pc, status):
+        """Charge up to now (or the expiry), then record a PC that stopped running."""
+        if pc["status"] == "running":
+            self.charge(pc, min(now(), pc["expires_at"] or now()))
+        if status != "running":
+            self.desktops.close(pc["id"])
+        self.store.run(
+            "UPDATE pcs SET status = ?, metered_at = NULL, updated_at = ? WHERE id = ?",
+            status,
+            now(),
+            pc["id"],
+        )
+        pc["status"] = status
+
+    def pricing(self):
+        c = self.config
+        sizes = [(1, 2), (2, 4), (c["max_cpu"], c["max_memory_gib"])]
+        return {
+            "billing": c["billing"],
+            "currency": c["currency"],
+            "cpuHour": c["price_cpu_hour"] / MICRO,
+            "gibHour": c["price_gib_hour"] / MICRO,
+            "signupCredit": c["signup_credit"] / MICRO,
+            "signupCreditText": self.fmt(c["signup_credit"]),
+            "sizes": [
+                {"cpu": cpu, "memoryGiB": mem, "perHourText": self.fmt(self.rate(cpu, mem))}
+                for cpu, mem in dict.fromkeys(sizes)
+                if cpu <= c["max_cpu"] and mem <= c["max_memory_gib"]
+            ],
+        }
+
+    def billing(self, user):
+        balance = self.store.one("SELECT balance FROM users WHERE id = ?", user["id"])["balance"]
+        running = self.store.all(
+            "SELECT * FROM pcs WHERE user_id = ? AND status = 'running'", user["id"]
+        )
+        burn = sum(self.rate(p["cpu"], p["memory_gib"]) for p in running)
+        ledger = self.store.all(
+            "SELECT amount, kind, reference, at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 50",
+            user["id"],
+        )
+        usage = self.store.all(
+            "SELECT day, SUM(seconds) AS seconds, SUM(amount) AS amount FROM usage_daily "
+            "WHERE user_id = ? GROUP BY day ORDER BY day DESC LIMIT 30",
+            user["id"],
+        )
+        return {
+            "enabled": self.config["billing"],
+            "currency": self.config["currency"],
+            "balance": balance / MICRO,
+            "balanceText": self.fmt(balance),
+            "burnPerHour": burn / MICRO,
+            "burnPerHourText": self.fmt(burn),
+            "hoursLeft": round(balance / burn, 1) if burn else None,
+            "prices": {
+                "cpuHour": self.config["price_cpu_hour"] / MICRO,
+                "gibHour": self.config["price_gib_hour"] / MICRO,
+                "signupCredit": self.config["signup_credit"] / MICRO,
+                "minTopup": self.config["min_topup"] / MICRO,
+            },
+            "payments": self.payments.public(),
+            "ledger": [
+                {**r, "amount": r["amount"] / MICRO, "amountText": self.fmt(r["amount"])}
+                for r in ledger
+            ],
+            "usage": [
+                {
+                    "day": r["day"],
+                    "hours": round(r["seconds"] / 3600, 2),
+                    "amount": r["amount"] / MICRO,
+                    "amountText": self.fmt(r["amount"]),
+                }
+                for r in usage
+            ],  # fmt: skip
+        }
+
+    def create_order(self, user, body):
+        amount = body.get("amount")
+        if not isinstance(amount, (int, float)) or isinstance(amount, bool):
+            raise ApiError(400, "bad_request", "amount must be a number")
+        micro = round(amount * MICRO)
+        if micro < self.config["min_topup"] or micro > 1_000_000 * MICRO:
+            raise ApiError(
+                400, "bad_request", f"minimum top-up is {self.fmt(self.config['min_topup'])}"
+            )
+        minor = micro // 10_000  # paise or cents
+        order = self.payments.create_order(minor, self.config["currency"], new_id("rcpt"))
+        self.store.run(
+            "INSERT INTO orders VALUES (?, ?, ?, 'created', ?, NULL, ?)",
+            order["id"], user["id"], micro, self.payments.name, now(),
+        )  # fmt: skip
+        self.store.audit(user["id"], "billing.order", {"order": order["id"], "amount": amount})
+        return {
+            "orderId": order["id"],
+            "amountMinor": minor,
+            "currency": self.config["currency"],
+            **self.payments.public(),
+            "email": user["email"],
+        }
+
+    def verify_payment(self, user, body):
+        order_id = str(body.get("orderId", ""))
+        order = self.store.one(
+            "SELECT * FROM orders WHERE id = ? AND user_id = ?", order_id, user["id"]
+        )
+        if not order:
+            raise ApiError(404, "not_found", "no such order")
+        payment_id = str(body.get("paymentId", ""))
+        if not self.payments.verify_checkout(order_id, payment_id, body.get("signature", "")):
+            raise ApiError(400, "bad_signature", "payment could not be verified")
+        self.credit_order(order_id, payment_id or "fake")
+        return self.billing(user)
+
+    def webhook(self, raw, signature):
+        verify = getattr(self.payments, "verify_webhook", None)
+        if not verify or not verify(raw, signature):
+            raise ApiError(400, "bad_signature", "webhook signature mismatch")
+        event = json.loads(raw)
+        if event.get("event") in ("order.paid", "payment.captured"):
+            payload = event.get("payload", {})
+            payment = payload.get("payment", {}).get("entity", {})
+            order_id = payload.get("order", {}).get("entity", {}).get("id") or payment.get(
+                "order_id"
+            )
+            if order_id:
+                self.credit_order(order_id, payment.get("id", ""))
+        return {"ok": True}
+
+    def credit_order(self, order_id, payment_id):
+        """Idempotent: the checkout callback and the webhook may both arrive."""
+        with self.store.tx():
+            order = self.store.one("SELECT * FROM orders WHERE id = ?", order_id)
+            if not order or order["status"] == "paid":
+                return
+            self.store.run(
+                "UPDATE orders SET status = 'paid', payment_id = ? WHERE id = ?",
+                payment_id,
+                order_id,
+            )
+            self.store.run(
+                "UPDATE users SET balance = balance + ? WHERE id = ?",
+                order["amount"],
+                order["user_id"],
+            )
+            self.ledger(order["user_id"], order["amount"], "topup", order_id)
+        self.store.audit(
+            order["user_id"], "billing.paid", {"order": order_id, "payment": payment_id}
+        )
+
+    # ------------------------------------------------------------ PCs
+
+    def pc(self, user, pc_id, *, ready=True):
+        row = self.store.one(
+            "SELECT * FROM pcs WHERE id = ? AND user_id = ? AND status != 'deleted'",
+            pc_id,
+            user["id"],
+        )
+        if not row:
+            raise ApiError(404, "not_found", "no such pc")
+        if ready and not row["handle"]:
+            raise ApiError(409, "not_ready", f"pc is {row['status']}")
+        return row
+
+    def pc_view(self, row):
+        rate = self.rate(row["cpu"], row["memory_gib"])
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "status": row["status"],
+            "cpu": row["cpu"],
+            "memoryGiB": row["memory_gib"],
+            "ttl": row["ttl"],
+            "disposable": bool(row["disposable"]),
+            "vm": bool(row["vm"]),
+            "error": row["error"],
+            "expiresAt": row["expires_at"] if row["status"] == "running" else None,
+            "pricePerHour": rate / MICRO,
+            "pricePerHourText": self.fmt(rate),
+            "cost": row["cost"] / MICRO,
+            "costText": self.fmt(row["cost"]),
+            "desktop": row["id"] in self.desktops.active(),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def bounded(self, body, field, default, low, high):
+        value = body.get(field, default)
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            raise ApiError(
+                400, "bad_request", f"{field} must be a whole number from {low} to {high}"
+            )
+        return value
+
+    def create_pc(self, user, body):
+        if self.config["require_verify"] and not user["verified"]:
+            raise ApiError(403, "verify_email", "confirm your email first; check your inbox")
+        limits = self.limits(user)
+        cpu = self.bounded(body, "cpu", 1, 1, limits["maxCpu"])
+        memory = self.bounded(body, "memoryGiB", 2, 1, limits["maxMemoryGiB"])
+        ttl = self.bounded(body, "ttl", 3600, 60, limits["maxTtl"])
+        disposable = bool(body.get("disposable", False))
+        name = re.sub(r"[^\w .-]", "", str(body.get("name") or "my-pc"))[:48] or "my-pc"
+        self.require_funds(user, cpu, memory)
+        pc_id = new_id("pc")
+        # The count and the insert must not interleave, or two requests pass one slot.
+        with self.create_lock:
+            active = self.store.one(
+                "SELECT COUNT(*) AS n FROM pcs WHERE user_id = ? AND status NOT IN ('deleted', 'failed')",
+                user["id"],
+            )["n"]
+            if active >= limits["maxPcs"]:
+                raise ApiError(
+                    403, "quota", f"you can keep at most {limits['maxPcs']} PCs; delete one first"
+                )
+            self.store.run(
+                "INSERT INTO pcs (id, user_id, name, status, cpu, memory_gib, ttl, disposable, vm, "
+                "created_at, updated_at) VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?)",
+                pc_id, user["id"], name, cpu, memory, ttl, int(disposable),
+                int(self.config["vm"]), now(), now(),
+            )  # fmt: skip
+        try:
+            handle = self.backend.create(
+                cpu=cpu,
+                memory_gib=memory,
+                ttl=ttl,
+                disposable=disposable,
+                owner=f"naav user {user['id']}",
+                purpose=f"Naav PC {pc_id} ({name})",
+            )
+        except ApiError as error:
+            self.store.run(
+                "UPDATE pcs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+                error.message[:500], now(), pc_id,
+            )  # fmt: skip
+            raise
+        started = now()
+        self.store.run(
+            "UPDATE pcs SET handle = ?, status = 'running', metered_at = ?, expires_at = ?, updated_at = ? "
+            "WHERE id = ?",
+            handle, started, started + ttl, started, pc_id,
+        )  # fmt: skip
+        self.store.audit(user["id"], "pc.create", {"pc": pc_id, "handle": handle})
+        return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", pc_id))
+
+    def list_pcs(self, user):
+        rows = self.store.all(
+            "SELECT * FROM pcs WHERE user_id = ? AND status NOT IN ('deleted') ORDER BY created_at",
+            user["id"],
+        )
+        return [self.pc_view(r) for r in rows]
+
+    def gone(self, row):
+        # Raft deleted it (disposable expiry or retention): reflect that and say so.
+        self.settle(row, "deleted")
+        raise ApiError(410, "pc_gone", "this pc no longer exists (it expired or was deleted)")
+
+    def guarded(self, row, action):
+        try:
+            return action()
+        except ApiError as error:
+            if error.code == "pc_gone":
+                self.gone(row)
+            raise
+
+    def get_pc(self, user, pc_id):
+        row = self.pc(user, pc_id)
+        info = self.guarded(row, lambda: self.backend.info(row["handle"]))
+        state = str(info.get("status") or info.get("state") or "").lower()
+        if state:
+            status = "running" if state == "running" else "stopped"
+            if status != row["status"]:
+                if status == "running":
+                    self.store.run(
+                        "UPDATE pcs SET status = 'running', metered_at = ? WHERE id = ?",
+                        now(),
+                        row["id"],
+                    )
+                    row["status"] = "running"
+                else:
+                    self.settle(row, status)
+        return {
+            **self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", row["id"])),
+            "raft": info,
+        }
+
+    def running(self, row):
+        if row["status"] != "running":
+            raise ApiError(409, "not_running", "start the pc first")
+
+    def exec_pc(self, user, pc_id, body):
+        row = self.pc(user, pc_id)
+        self.running(row)
+        command = body.get("command")
+        if isinstance(command, str):
+            command = ["bash", "-lc", command]
+        if (
+            not isinstance(command, list)
+            or not command
+            or not all(isinstance(c, str) for c in command)
+        ):
+            raise ApiError(400, "bad_request", "command must be a string or a list of strings")
+        detach = bool(body.get("detach", False))
+        result = self.guarded(
+            row,
+            lambda: self.backend.exec(
+                row["handle"], command, detach=detach, timeout=self.config["exec_timeout"]
+            ),
+        )
+        if detach:
+            job_id = new_id("job")
+            self.store.run(
+                "INSERT INTO jobs VALUES (?, ?, ?, ?, ?)",
+                job_id, row["id"], result["job"], json.dumps(command), now(),
+            )  # fmt: skip
+            return {"job": job_id}
+        return result
+
+    def list_jobs(self, user, pc_id):
+        row = self.pc(user, pc_id)
+        jobs = self.store.all(
+            "SELECT * FROM jobs WHERE pc_id = ? ORDER BY created_at DESC LIMIT 50", row["id"]
+        )
+        return [
+            {"id": j["id"], "command": json.loads(j["command"]), "createdAt": j["created_at"]}
+            for j in jobs
+        ]
+
+    def job(self, user, pc_id, job_id, action):
+        row = self.pc(user, pc_id)
+        job = self.store.one("SELECT * FROM jobs WHERE id = ? AND pc_id = ?", job_id, row["id"])
+        if not job:
+            raise ApiError(404, "not_found", "no such job")
+        result = self.backend.simple(action, row["handle"], job["raft_job"])
+        if action == "logs":
+            return {"job": job_id, "output": result}
+        if action == "cancel":
+            return {"job": job_id, "cancelled": True}
+        return {"job": job_id, **(result if isinstance(result, dict) else {"raw": result})}
+
+    def lifecycle(self, user, pc_id, action, body):
+        row = self.pc(user, pc_id)
+        if action == "stop":
+            self.running(row)
+            self.guarded(row, lambda: self.backend.simple("stop", row["handle"]))
+            self.settle(row, "deleted" if row["disposable"] else "stopped")
+        elif action in ("resume", "extend"):
+            if action == "resume" and row["status"] != "stopped":
+                raise ApiError(409, "not_stopped", "only a stopped pc can be started")
+            if action == "extend":
+                self.running(row)
+            ttl = self.bounded(body, "ttl", row["ttl"], 60, self.limits(user)["maxTtl"])
+            if action == "resume":
+                self.require_funds(user, row["cpu"], row["memory_gib"])
+            else:
+                self.charge(row, min(now(), row["expires_at"] or now()))
+            self.guarded(row, lambda: self.backend.simple(action, "--ttl", str(ttl), row["handle"]))
+            self.store.run(
+                "UPDATE pcs SET ttl = ?, status = 'running', expires_at = ?, metered_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                ttl, now() + ttl, now(), now(), row["id"],
+            )  # fmt: skip
+        elif action == "usage":
+            self.running(row)
+            return self.guarded(row, lambda: self.backend.simple("usage", row["handle"]))
+        self.store.audit(user["id"], f"pc.{action}", {"pc": pc_id})
+        return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", row["id"]))
+
+    def destroy(self, row, actor):
+        if row["handle"]:
+            try:
+                self.backend.simple("destroy", row["handle"], timeout=600)
+            except ApiError as error:
+                if error.code != "pc_gone":
+                    raise
+        self.settle(row, "deleted")
+        self.store.audit(actor, "pc.delete", {"pc": row["id"]})
+        return {"deleted": row["id"]}
+
+    def delete_pc(self, user, pc_id):
+        return self.destroy(self.pc(user, pc_id, ready=False), user["id"])
+
+    def upload(self, user, pc_id, path, data):
+        row = self.pc(user, pc_id)
+        self.running(row)
+        if not path.startswith("/"):
+            raise ApiError(400, "bad_request", "path must be absolute, e.g. /workspace/app.py")
+        with tempfile.TemporaryDirectory() as scratch:
+            local = os.path.join(scratch, "upload")
+            Path(local).write_bytes(data)
+            self.guarded(row, lambda: self.backend.upload(row["handle"], local, path))
+        return {"uploaded": path, "bytes": len(data)}
+
+    def download(self, user, pc_id, path):
+        row = self.pc(user, pc_id)
+        self.running(row)
+        if not path.startswith("/"):
+            raise ApiError(400, "bad_request", "path must be absolute")
+        with tempfile.TemporaryDirectory() as scratch:
+            local = os.path.join(scratch, "download")
+            self.guarded(row, lambda: self.backend.download(row["handle"], path, local))
+            return Path(local).read_bytes()
+
+    def open_desktop(self, user, pc_id):
+        row = self.pc(user, pc_id)
+        self.running(row)
+        token = self.guarded(row, lambda: self.desktops.open(user["id"], row["id"], row["handle"]))
+        self.store.audit(user["id"], "pc.desktop", {"pc": pc_id})
+        url = (
+            f"/desktop/{pc_id}/vnc.html?autoconnect=1&resize=remote&path=desktop/{pc_id}/websockify"
+        )
+        return {"url": url, "token": token}
+
+    def close_desktop(self, user, pc_id):
+        row = self.pc(user, pc_id, ready=False)
+        self.desktops.close(row["id"])
+        return {"closed": True}
+
+    # ------------------------------------------------------------ background
+
+    def meter(self):
+        """Charge running PCs, retire expired ones, stop PCs of users out of credit."""
+        current = now()
+        for pc in self.store.all(
+            "SELECT * FROM pcs WHERE status = 'running' AND handle IS NOT NULL"
+        ):
+            if pc["expires_at"] and pc["expires_at"] <= current:
+                # Raft's host timer stops (or deletes, if disposable) it at its deadline.
+                self.settle(pc, "deleted" if pc["disposable"] else "stopped")
+                self.store.audit(pc["user_id"], "pc.expired", {"pc": pc["id"]})
+            else:
+                self.charge(pc, current)
+        if not self.config["billing"]:
+            return
+        broke = self.store.all(
+            "SELECT DISTINCT u.id, u.email FROM users u JOIN pcs p ON p.user_id = u.id "
+            "WHERE p.status = 'running' AND u.balance <= 0"
+        )
+        for user in broke:
+            for pc in self.store.all(
+                "SELECT * FROM pcs WHERE user_id = ? AND status = 'running'", user["id"]
+            ):
+                try:
+                    self.backend.simple("stop", pc["handle"])
+                except ApiError as error:
+                    if error.code != "pc_gone":
+                        sys.stderr.write(f"[meter] could not stop {pc['id']}: {error.message}\n")
+                        continue
+                self.settle(pc, "deleted" if pc["disposable"] else "stopped")
+                self.store.audit(user["id"], "pc.stopped_no_credit", {"pc": pc["id"]})
+            self.mailer.send(
+                user["email"],
+                "Your Naav PCs were stopped",
+                "Your credit ran out, so your running PCs were stopped. Their disks are kept "
+                "(throwaway PCs are deleted). Add credit in the dashboard to start them again.",
+            )
+
+    def reconcile(self):
+        """Match our records with what Raft really has."""
+        try:
+            states = self.backend.states()
+        except ApiError as error:
+            sys.stderr.write(f"[reconcile] skipped: {error.message}\n")
+            return
+        for pc in self.store.all(
+            "SELECT * FROM pcs WHERE status IN ('running', 'stopped') AND handle IS NOT NULL"
+        ):
+            state = states.get(pc["handle"])
+            if state is None:
+                self.settle(pc, "deleted")
+                self.store.audit(pc["user_id"], "pc.vanished", {"pc": pc["id"]})
+            elif state.lower() != "running" and pc["status"] == "running":
+                self.settle(pc, "stopped")
+            elif state.lower() == "running" and pc["status"] == "stopped":
+                self.store.run(
+                    "UPDATE pcs SET status = 'running', metered_at = ?, updated_at = ? WHERE id = ?",
+                    now(), now(), pc["id"],
+                )  # fmt: skip
+
+    # ------------------------------------------------------------ admin
+
+    def admin_only(self, user):
+        if not user["is_admin"]:
+            raise ApiError(403, "forbidden", "admins only")
+
+    def admin_stats(self, user):
+        self.admin_only(user)
+        one = self.store.one
+        return {
+            "users": one("SELECT COUNT(*) AS n FROM users")["n"],
+            "pcsRunning": one("SELECT COUNT(*) AS n FROM pcs WHERE status = 'running'")["n"],
+            "pcsStopped": one("SELECT COUNT(*) AS n FROM pcs WHERE status = 'stopped'")["n"],
+            "revenueText": self.fmt(
+                one("SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE kind = 'topup'")["n"]
+            ),
+            "usageTodayText": self.fmt(
+                one(
+                    "SELECT COALESCE(SUM(amount), 0) AS n FROM usage_daily WHERE day = ?",
+                    time.strftime("%Y-%m-%d", time.gmtime()),
+                )["n"]
+            ),
+            "desktopsOpen": len(self.desktops.active()),
+        }
+
+    def admin_users(self, user):
+        self.admin_only(user)
+        rows = self.store.all(
+            "SELECT u.*, (SELECT COUNT(*) FROM pcs p WHERE p.user_id = u.id AND p.status IN "
+            "('running', 'stopped')) AS pcs FROM users u ORDER BY u.created_at DESC LIMIT 500"
+        )
+        return [
+            {"id": r["id"], "email": r["email"], "admin": bool(r["is_admin"]), "verified": bool(r["verified"]),
+             "disabled": bool(r["disabled"]), "balanceText": self.fmt(r["balance"]), "pcs": r["pcs"],
+             "maxPcs": r["max_pcs"] or self.config["max_pcs"], "createdAt": r["created_at"]}
+            for r in rows
+        ]  # fmt: skip
+
+    def admin_update_user(self, user, target_id, body):
+        self.admin_only(user)
+        target = self.store.one("SELECT * FROM users WHERE id = ?", target_id)
+        if not target:
+            raise ApiError(404, "not_found", "no such user")
+        if "disabled" in body:
+            if target_id == user["id"]:
+                raise ApiError(400, "bad_request", "you cannot disable yourself")
+            self.store.run(
+                "UPDATE users SET disabled = ? WHERE id = ?", int(bool(body["disabled"])), target_id
+            )
+            if body["disabled"]:
+                self.store.run(
+                    "DELETE FROM api_keys WHERE user_id = ? AND kind = 'session'", target_id
+                )
+                for pc in self.store.all(
+                    "SELECT * FROM pcs WHERE user_id = ? AND status = 'running'", target_id
+                ):
+                    try:
+                        self.backend.simple("stop", pc["handle"])
+                    except ApiError:
+                        pass
+                    self.settle(pc, "deleted" if pc["disposable"] else "stopped")
+        if "maxPcs" in body:
+            self.store.run(
+                "UPDATE users SET max_pcs = ? WHERE id = ?",
+                self.bounded(body, "maxPcs", 0, 0, 1000) or None,
+                target_id,
+            )
+        if "verified" in body:
+            self.store.run(
+                "UPDATE users SET verified = ? WHERE id = ?", int(bool(body["verified"])), target_id
+            )
+        if "credit" in body:
+            amount = body["credit"]
+            if (
+                not isinstance(amount, (int, float))
+                or isinstance(amount, bool)
+                or abs(amount) > 1_000_000
+            ):
+                raise ApiError(400, "bad_request", "credit must be a number")
+            micro = round(amount * MICRO)
+            with self.store.tx():
+                self.store.run(
+                    "UPDATE users SET balance = balance + ? WHERE id = ?", micro, target_id
+                )
+                self.ledger(target_id, micro, "admin_grant", user["id"])
+        self.store.audit(user["id"], "admin.user", {"user": target_id, **body})
+        return next(u for u in self.admin_users(user) if u["id"] == target_id)
+
+    def admin_pcs(self, user):
+        self.admin_only(user)
+        rows = self.store.all(
+            "SELECT p.*, u.email FROM pcs p JOIN users u ON u.id = p.user_id "
+            "WHERE p.status IN ('running', 'stopped', 'creating', 'failed') ORDER BY p.created_at DESC LIMIT 500"
+        )
+        return [{**self.pc_view(r), "email": r["email"], "handle": r["handle"]} for r in rows]
+
+    def admin_delete_pc(self, user, pc_id):
+        self.admin_only(user)
+        row = self.store.one("SELECT * FROM pcs WHERE id = ? AND status != 'deleted'", pc_id)
+        if not row:
+            raise ApiError(404, "not_found", "no such pc")
+        return self.destroy(row, user["id"])
+
+    def admin_audit(self, user):
+        self.admin_only(user)
+        rows = self.store.all(
+            "SELECT a.*, u.email FROM audit a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.at DESC LIMIT 200"
+        )
+        return [
+            {"at": r["at"], "email": r["email"], "action": r["action"], "detail": r["detail"]}
+            for r in rows
+        ]

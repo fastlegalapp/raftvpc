@@ -1,0 +1,86 @@
+"""Naav settings, all from environment variables. See README.md for the table."""
+
+import os
+import shlex
+import sys
+from pathlib import Path
+
+VERSION = "0.2.0"
+HERE = Path(__file__).resolve().parent
+
+
+def env_int(name, default):
+    return int(os.environ.get(name, default))
+
+
+def env_float(name, default):
+    return float(os.environ.get(name, default))
+
+
+def env_bool(name, default):
+    return os.environ.get(name, "1" if default else "0") == "1"
+
+
+MICRO = 1_000_000  # balances are integer millionths of one currency unit
+
+
+def load():
+    backend = os.environ.get("NAAV_BACKEND", "raft")
+    smtp = os.environ.get("NAAV_SMTP_HOST", "")
+    return {
+        "host": os.environ.get("NAAV_HOST", "127.0.0.1"),
+        "port": env_int("NAAV_PORT", 8080),
+        "public_url": os.environ.get("NAAV_PUBLIC_URL", "http://127.0.0.1:8080").rstrip("/"),
+        "db": os.environ.get("NAAV_DB", str(HERE / "naav.db")),
+        "backend": backend,
+        # Command that runs the Raft CLI, e.g. "raft" or "python3 /opt/raft/raft.py".
+        "raft": shlex.split(
+            os.environ.get("NAAV_RAFT", f"{sys.executable} {HERE.parent / 'raft.py'}")
+        ),
+        "location": os.environ.get("NAAV_LOCATION", ""),
+        # Raft containers share the host kernel. Strangers must get VMs.
+        "vm": env_bool("NAAV_VM", True),
+        "signup_open": env_bool("NAAV_SIGNUP", True),
+        "require_verify": env_bool("NAAV_REQUIRE_VERIFY", bool(smtp)),
+        "max_pcs": env_int("NAAV_MAX_PCS", 3),
+        "max_cpu": env_int("NAAV_MAX_CPU", 2),
+        "max_memory_gib": env_int("NAAV_MAX_MEMORY_GIB", 4),
+        "max_ttl": env_int("NAAV_MAX_TTL", 86400),
+        "exec_timeout": env_int("NAAV_EXEC_TIMEOUT", 300),
+        "max_upload": env_int("NAAV_MAX_UPLOAD", 50 * 1024 * 1024),
+        "rate_per_minute": env_int("NAAV_RATE_PER_MINUTE", 120),
+        # Behind Caddy/nginx: take the client IP from X-Forwarded-For for login limits.
+        "trust_proxy": env_bool("NAAV_TRUST_PROXY", False),
+        "login_per_minute": env_int("NAAV_LOGIN_PER_MINUTE", 10),
+        # Billing
+        "billing": env_bool("NAAV_BILLING", True),
+        "currency": os.environ.get("NAAV_CURRENCY", "INR"),
+        "price_cpu_hour": round(env_float("NAAV_PRICE_CPU_HOUR", 1.0) * MICRO),
+        "price_gib_hour": round(env_float("NAAV_PRICE_GIB_HOUR", 0.5) * MICRO),
+        "signup_credit": round(env_float("NAAV_SIGNUP_CREDIT", 20) * MICRO),
+        "min_topup": round(env_float("NAAV_MIN_TOPUP", 100) * MICRO),
+        "meter_seconds": env_int("NAAV_METER_SECONDS", 60),
+        "reconcile_seconds": env_int("NAAV_RECONCILE_SECONDS", 300),
+        # Payments: razorpay, fake (development: every order is paid at once) or none
+        "payments": os.environ.get("NAAV_PAYMENTS", "fake" if backend == "mock" else "none"),
+        "razorpay_key_id": os.environ.get("NAAV_RAZORPAY_KEY_ID", ""),
+        "razorpay_key_secret": os.environ.get("NAAV_RAZORPAY_KEY_SECRET", ""),
+        "razorpay_webhook_secret": os.environ.get("NAAV_RAZORPAY_WEBHOOK_SECRET", ""),
+        # Email: without SMTP, messages are written to the server log
+        "smtp_host": smtp,
+        "smtp_port": env_int("NAAV_SMTP_PORT", 587),
+        "smtp_user": os.environ.get("NAAV_SMTP_USER", ""),
+        "smtp_password": os.environ.get("NAAV_SMTP_PASSWORD", ""),
+        "smtp_from": os.environ.get("NAAV_SMTP_FROM", "Naav <no-reply@localhost>"),
+        # Desktop
+        "desktop_idle": env_int("NAAV_DESKTOP_IDLE", 1800),
+        "desktop_ports": (
+            env_int("NAAV_DESKTOP_PORT_MIN", 47000),
+            env_int("NAAV_DESKTOP_PORT_MAX", 47999),
+        ),
+    }
+
+
+def money(micro, currency="INR"):
+    symbol = {"INR": "₹", "USD": "$", "EUR": "€"}.get(currency, currency + " ")
+    return f"{symbol}{micro / MICRO:,.2f}"

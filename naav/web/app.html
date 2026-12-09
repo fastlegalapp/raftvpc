@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naav</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .auth { max-width: 420px; margin: 9vh auto; padding: 0 20px; }
+  .auth .card { padding: 28px; }
+  .auth .tabs { display: flex; gap: 6px; margin: 18px 0 20px; }
+  .auth .tabs button { flex: 1; }
+  .auth form { display: grid; gap: 12px; }
+  .shell { display: grid; grid-template-columns: 228px 1fr; min-height: 100vh; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 20px 14px; display: flex; flex-direction: column; gap: 4px; }
+  aside .brand { padding: 0 8px 18px; }
+  aside a { display: flex; gap: 10px; align-items: center; color: var(--dim); padding: 9px 10px; border-radius: 8px; text-decoration: none; }
+  aside a.on { background: var(--panel2); color: var(--text); }
+  aside a:hover { color: var(--text); text-decoration: none; }
+  aside .foot { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--line); font-size: 13px; color: var(--dim); }
+  aside .foot b { color: var(--text); display: block; font-size: 18px; }
+  .content { padding: 28px 34px 60px; max-width: 1120px; }
+  .content h1 { font-size: 24px; margin: 0 0 20px; }
+  .stats { grid-template-columns: repeat(4, 1fr); margin-bottom: 18px; }
+  .term-out { min-height: 260px; max-height: 460px; }
+  .amounts button { min-width: 84px; }
+  td .row { flex-wrap: nowrap; justify-content: flex-end; align-items: center; }
+  @media (max-width: 860px) { .shell { grid-template-columns: 1fr; } aside { flex-direction: row; flex-wrap: wrap; } .stats { grid-template-columns: 1fr 1fr; } .content { padding: 20px; } }
+</style>
+</head>
+<body>
+
+<div id="auth" class="auth hidden">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+  <div class="card">
+    <div id="authTabs" class="tabs"><button data-tab="login">Sign in</button><button data-tab="signup" class="ghost">Create account</button></div>
+    <form id="fLogin">
+      <label>Email <input name="email" type="email" autocomplete="email" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button>Sign in</button>
+      <a href="#" id="toForgot" class="dim" style="font-size:14px">Forgot password?</a>
+    </form>
+    <form id="fSignup" class="hidden">
+      <label>Email <input name="email" type="email" autocomplete="email" required></label>
+      <label>Password <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <button>Create account</button>
+      <span class="dim" style="font-size:13.5px" id="signupNote"></span>
+    </form>
+    <form id="fForgot" class="hidden">
+      <h2 style="margin:0">Reset your password</h2>
+      <label>Email <input name="email" type="email" required></label>
+      <button>Email me a link</button>
+      <a href="#" class="dim back" style="font-size:14px">Back to sign in</a>
+    </form>
+    <form id="fReset" class="hidden">
+      <h2 style="margin:0">Choose a new password</h2>
+      <label>New password <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <button>Save password</button>
+    </form>
+    <div id="authMsg" class="msg"></div>
+  </div>
+</div>
+
+<div id="shell" class="shell hidden">
+  <aside>
+    <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+    <a href="#pcs" data-view="pcs">▣ PCs</a>
+    <a href="#terminal" data-view="terminal">❯ Terminal &amp; files</a>
+    <a href="#billing" data-view="billing">₹ Billing</a>
+    <a href="#keys" data-view="keys">⚿ API keys</a>
+    <a href="#account" data-view="account">◎ Account</a>
+    <a href="#admin" data-view="admin" class="hidden" id="adminLink">⚙ Admin</a>
+    <div class="foot">Balance<b id="sideBalance">–</b><span id="sideEmail"></span></div>
+  </aside>
+  <main class="content">
+    <div id="verifyBanner" class="banner hidden"><span>Confirm your email to create PCs. We sent you a link.</span><button class="small ghost" id="resend">Send again</button></div>
+    <div id="newKey" class="card hidden"><h2>Your API key</h2><p class="dim" style="margin-top:0">Copy it now. It is not shown again.</p><div class="row" style="flex-wrap:nowrap;align-items:center"><div class="keybox" id="newKeyValue" style="flex:1"></div><button class="ghost" id="copyKey">Copy</button><button id="hideKey">I saved it</button></div></div>
+
+    <section data-page="pcs">
+      <h1>PCs</h1>
+      <div class="card">
+        <h2>New PC</h2>
+        <div class="row">
+          <label style="flex:1;min-width:160px">Name <input id="pcName" value="my-pc"></label>
+          <label>CPU <select id="pcCpu"></select></label>
+          <label>RAM <select id="pcMem"></select></label>
+          <label>Run for <select id="pcTtl"><option value="1800">30 min</option><option value="3600" selected>1 hour</option><option value="14400">4 hours</option><option value="86400">24 hours</option></select></label>
+          <label>Disk <select id="pcKind"><option value="0">Keep when stopped</option><option value="1">Throw away</option></select></label>
+          <button id="create">Create PC</button>
+        </div>
+        <div class="dim" style="margin-top:10px;font-size:13.5px" id="pcPrice"></div>
+        <div id="createMsg" class="msg"></div>
+      </div>
+      <div class="card"><table><thead><tr><th>Name</th><th>Status</th><th>Size</th><th>Price</th><th>Spent</th><th>Time left</th><th></th></tr></thead><tbody id="pcRows"></tbody></table></div>
+    </section>
+
+    <section data-page="terminal" class="hidden">
+      <h1>Terminal &amp; files</h1>
+      <div class="card">
+        <div class="row" style="margin-bottom:12px">
+          <label>PC <select id="termPc"></select></label>
+          <label style="flex:1;min-width:260px">Command <input id="cmd" placeholder="uname -a && ls -la /workspace"></label>
+          <label class="row" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:10px"><input type="checkbox" id="detach"> background</label>
+          <button id="run">Run</button>
+        </div>
+        <pre id="out" class="term-out">Pick a running PC and run a command.</pre>
+      </div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="card">
+          <h2>Files</h2>
+          <div class="row" style="margin-bottom:10px"><input type="file" id="upFile"><input id="upPath" value="/workspace/" style="flex:1"><button class="ghost" id="upload">Upload</button></div>
+          <div class="row"><input id="downPath" placeholder="/workspace/output.txt" style="flex:1"><button class="ghost" id="download">Download</button></div>
+          <div id="fileMsg" class="msg"></div>
+        </div>
+        <div class="card"><h2>Background jobs</h2><table><tbody id="jobRows"><tr><td class="dim">No jobs yet.</td></tr></tbody></table></div>
+      </div>
+    </section>
+
+    <section data-page="billing" class="hidden">
+      <h1>Billing</h1>
+      <div class="grid stats">
+        <div class="stat"><span>Balance</span><b id="bBalance">–</b></div>
+        <div class="stat"><span>Spending now</span><b id="bBurn">–</b></div>
+        <div class="stat"><span>Time left at this rate</span><b id="bLeft">–</b></div>
+        <div class="stat"><span>Prices</span><b id="bPrices" style="font-size:15px;margin-top:6px">–</b></div>
+      </div>
+      <div class="card">
+        <h2>Add credit</h2>
+        <div class="row amounts"><button class="ghost" data-amt="100">₹100</button><button class="ghost" data-amt="500">₹500</button><button class="ghost" data-amt="1000">₹1,000</button>
+          <label>Other amount <input id="amt" type="number" min="1" style="width:130px"></label><button id="pay">Pay</button></div>
+        <div class="dim" style="margin-top:10px;font-size:13.5px" id="payNote"></div>
+        <div id="payMsg" class="msg"></div>
+      </div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="card"><h2>Usage by day</h2><table><thead><tr><th>Day</th><th>PC hours</th><th>Cost</th></tr></thead><tbody id="usageRows"></tbody></table></div>
+        <div class="card"><h2>Credits</h2><table><thead><tr><th>When</th><th>What</th><th>Amount</th></tr></thead><tbody id="ledgerRows"></tbody></table></div>
+      </div>
+    </section>
+
+    <section data-page="keys" class="hidden">
+      <h1>API keys</h1>
+      <div class="card">
+        <div class="row" style="margin-bottom:14px"><label style="flex:1">Key name <input id="keyName" placeholder="telegram-bot"></label><button id="makeKey">Create key</button></div>
+        <table><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody id="keyRows"></tbody></table>
+      </div>
+      <div class="card"><h2>Use it from a bot</h2>
+<pre>from naav.client import Naav
+naav = Naav("<span class="origin"></span>", "nv_live_...")
+pc = naav.create_pc(cpu=1, memory_gib=2, ttl=3600)
+print(naav.run(pc["id"], "uname -a")["stdout"])</pre>
+        <p class="dim" style="margin-bottom:0">Full reference: <a href="/docs">API docs</a></p>
+      </div>
+    </section>
+
+    <section data-page="account" class="hidden">
+      <h1>Account</h1>
+      <div class="card"><h2>Profile</h2><p id="acctInfo" style="margin:0"></p></div>
+      <div class="card">
+        <h2>Change password</h2>
+        <div class="row"><label>Current <input id="pwOld" type="password"></label><label>New <input id="pwNew" type="password" minlength="8"></label><button id="pwSave">Save</button></div>
+        <div id="pwMsg" class="msg"></div>
+      </div>
+      <button class="ghost" id="logout">Sign out</button>
+    </section>
+
+    <section data-page="admin" class="hidden">
+      <h1>Admin</h1>
+      <div class="grid stats" id="adminStats"></div>
+      <div class="card"><h2>Users</h2><table><thead><tr><th>Email</th><th>Status</th><th>PCs</th><th>Balance</th><th></th></tr></thead><tbody id="userRows"></tbody></table></div>
+      <div class="card"><h2>All PCs</h2><table><thead><tr><th>PC</th><th>Owner</th><th>Status</th><th>Size</th><th>Spent</th><th></th></tr></thead><tbody id="allPcRows"></tbody></table></div>
+      <div class="card"><h2>Audit log</h2><table><tbody id="auditRows"></tbody></table></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+let token = localStorage.getItem("naav_token"), me = null, pcs = [];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+const left = (t) => { if (!t) return "–"; const s = t - Date.now() / 1000; if (s <= 0) return "ending"; const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h ${m}m` : `${m}m`; };
+document.querySelectorAll(".origin").forEach((e) => (e.textContent = location.origin));
+
+async function api(method, path, body, raw) {
+  const res = await fetch(path, { method, headers: { ...(raw ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: "Bearer " + token } : {}) },
+    body: raw ? body : body ? JSON.stringify(body) : undefined });
+  if (res.headers.get("Content-Type")?.startsWith("application/octet-stream")) return res.blob();
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token) { localStorage.removeItem("naav_token"); token = null; showAuth("login"); }
+  if (!res.ok) throw new Error(data.error ? data.error.message : res.statusText);
+  return data;
+}
+function busy(button, fn) { return async (...a) => { button.disabled = true; try { await fn(...a); } finally { button.disabled = false; } }; }
+
+/* ---------- auth ---------- */
+const forms = { login: "fLogin", signup: "fSignup", forgot: "fForgot", reset: "fReset" };
+function showAuth(which) {
+  $("shell").classList.add("hidden"); $("auth").classList.remove("hidden");
+  Object.entries(forms).forEach(([k, id]) => $(id).classList.toggle("hidden", k !== which));
+  $("authTabs").classList.toggle("hidden", !["login", "signup"].includes(which));
+  document.querySelectorAll("#authTabs button").forEach((b) => b.classList.toggle("ghost", b.dataset.tab !== which));
+  $("authMsg").textContent = "";
+}
+document.querySelectorAll("#authTabs button").forEach((b) => (b.onclick = () => showAuth(b.dataset.tab)));
+$("toForgot").onclick = (e) => { e.preventDefault(); showAuth("forgot"); };
+document.querySelectorAll(".back").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showAuth("login"); }));
+const fields = (f) => Object.fromEntries(new FormData(f));
+async function enter(t) { token = t; localStorage.setItem("naav_token", t); history.replaceState(null, "", "/app"); await boot(); }
+$("fLogin").onsubmit = async (e) => { e.preventDefault(); try { await enter((await api("POST", "/v1/auth/login", fields(e.target))).token); } catch (err) { $("authMsg").textContent = err.message; } };
+$("fSignup").onsubmit = async (e) => {
+  e.preventDefault(); const creds = fields(e.target);
+  try { const made = await api("POST", "/v1/auth/signup", creds); await enter((await api("POST", "/v1/auth/login", creds)).token); showKey(made.apiKey); }
+  catch (err) { $("authMsg").textContent = err.message; }
+};
+$("fForgot").onsubmit = async (e) => { e.preventDefault(); await api("POST", "/v1/auth/forgot", fields(e.target)).catch(() => {}); $("authMsg").innerHTML = '<span class="ok">If that email has an account, a reset link is on its way.</span>'; };
+$("fReset").onsubmit = async (e) => {
+  e.preventDefault();
+  try { await api("POST", "/v1/auth/reset", { token: q.get("reset"), ...fields(e.target) }); history.replaceState(null, "", "/app"); showAuth("login"); $("authMsg").innerHTML = '<span class="ok">Password saved. Sign in with it.</span>'; }
+  catch (err) { $("authMsg").textContent = err.message; }
+};
+function showKey(k) { $("newKey").classList.remove("hidden"); $("newKeyValue").textContent = k; }
+$("hideKey").onclick = () => { $("newKey").classList.add("hidden"); $("newKeyValue").textContent = ""; };
+$("copyKey").onclick = async () => { await navigator.clipboard.writeText($("newKeyValue").textContent).catch(() => {}); $("copyKey").textContent = "Copied"; };
+
+/* ---------- shell ---------- */
+const loaders = {};
+function go(view) {
+  if (!loaders[view] || (view === "admin" && !me.admin)) view = "pcs";
+  document.querySelectorAll("[data-page]").forEach((s) => s.classList.toggle("hidden", s.dataset.page !== view));
+  document.querySelectorAll("aside [data-view]").forEach((a) => a.classList.toggle("on", a.dataset.view === view));
+  loaders[view]();
+}
+window.onhashchange = () => go(location.hash.slice(1));
+async function refreshMe() {
+  me = await api("GET", "/v1/me");
+  $("sideBalance").textContent = me.billing ? me.balanceText : "∞"; $("sideEmail").textContent = me.email;
+  $("adminLink").classList.toggle("hidden", !me.admin);
+  $("verifyBanner").classList.toggle("hidden", me.verified || !me.verificationRequired);
+}
+async function boot() {
+  if (q.get("verify")) { try { await api("POST", "/v1/auth/verify", { token: q.get("verify") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app"); }
+  if (!token) return showAuth(q.get("reset") ? "reset" : q.get("signup") ? "signup" : "login");
+  try { await refreshMe(); } catch { return; }
+  $("auth").classList.add("hidden"); $("shell").classList.remove("hidden");
+  const opts = (n, unit) => Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1} ${unit}</option>`).join("");
+  $("pcCpu").innerHTML = opts(me.limits.maxCpu, "CPU"); $("pcMem").innerHTML = opts(me.limits.maxMemoryGiB, "GiB"); $("pcMem").value = Math.min(2, me.limits.maxMemoryGiB);
+  [...$("pcTtl").options].forEach((o) => (o.disabled = +o.value > me.limits.maxTtl));
+  priceHint(); go(location.hash.slice(1) || "pcs");
+}
+$("resend").onclick = busy($("resend"), async () => { await api("POST", "/v1/auth/resend"); $("resend").textContent = "Sent"; });
+
+/* ---------- PCs ---------- */
+let prices = null;
+async function priceHint() {
+  if (!me.billing) return;
+  prices = prices || (await api("GET", "/v1/billing")).prices;
+  const rate = +$("pcCpu").value * prices.cpuHour + +$("pcMem").value * prices.gibHour;
+  $("pcPrice").textContent = `₹${rate.toFixed(2)} per hour while running, charged by the minute. Stopped PCs are free.`;
+}
+$("pcCpu").onchange = $("pcMem").onchange = priceHint;
+loaders.pcs = async () => {
+  pcs = (await api("GET", "/v1/pcs")).pcs;
+  $("pcRows").innerHTML = pcs.length ? pcs.map((p) => `<tr>
+    <td><b>${esc(p.name)}</b><div class="dim mono" style="font-size:12px">${p.id}</div></td>
+    <td><span class="pill ${p.status}">${p.status}</span>${p.error ? `<div class="msg" style="font-size:12px">${esc(p.error)}</div>` : ""}</td>
+    <td>${p.cpu} CPU · ${p.memoryGiB} GiB${p.vm ? " · VM" : ""}${p.disposable ? " · throwaway" : ""}</td>
+    <td>${p.pricePerHourText}/h</td><td>${p.costText}</td><td>${p.status === "running" ? left(p.expiresAt) : "–"}</td>
+    <td><div class="row">${p.status === "running" ? `<button class="small" data-act="desktop" data-id="${p.id}">Desktop</button><button class="small ghost" data-act="extend" data-id="${p.id}">+1h</button><button class="small ghost" data-act="stop" data-id="${p.id}">Stop</button>`
+      : p.status === "stopped" ? `<button class="small ghost" data-act="resume" data-id="${p.id}">Start</button>` : ""}
+      <button class="small danger" data-act="delete" data-id="${p.id}">Delete</button></div></td></tr>`).join("")
+    : `<tr><td colspan="7" class="dim">No PCs yet. Create one above.</td></tr>`;
+  await refreshMe();
+};
+$("create").onclick = busy($("create"), async () => {
+  $("createMsg").innerHTML = '<span class="dim">Creating… a VM takes up to a minute.</span>';
+  try {
+    await api("POST", "/v1/pcs", { name: $("pcName").value, cpu: +$("pcCpu").value, memoryGiB: +$("pcMem").value, ttl: +$("pcTtl").value, disposable: $("pcKind").value === "1" });
+    $("createMsg").textContent = "";
+  } catch (e) { $("createMsg").textContent = e.message; }
+  loaders.pcs();
+});
+$("pcRows").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const { act, id } = b.dataset;
+  if (act === "delete" && !confirm("Delete this PC and its disk? This cannot be undone.")) return;
+  const win = act === "desktop" ? window.open("about:blank", "_blank") : null;
+  b.disabled = true;
+  try {
+    if (act === "delete") await api("DELETE", `/v1/pcs/${id}`);
+    else if (act === "desktop") { if (win) win.document.write("<body style='background:#0d1015;color:#e7eaf0;font:16px system-ui;padding:40px'>Starting desktop…</body>"); const d = await api("POST", `/v1/pcs/${id}/desktop`); win ? (win.location = d.url) : (location = d.url); }
+    else if (act === "extend") await api("POST", `/v1/pcs/${id}/extend`, { ttl: 3600 + Math.max(0, Math.round(pcs.find((p) => p.id === id).expiresAt - Date.now() / 1000)) });
+    else await api("POST", `/v1/pcs/${id}/${act}`, act === "resume" ? { ttl: 3600 } : {});
+  } catch (err) { if (win) win.close(); alert(err.message); }
+  b.disabled = false; loaders.pcs();
+};
+
+/* ---------- terminal ---------- */
+loaders.terminal = async () => {
+  pcs = (await api("GET", "/v1/pcs")).pcs;
+  const keep = $("termPc").value;
+  $("termPc").innerHTML = pcs.filter((p) => p.status === "running").map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("") || "<option value=''>no running PC</option>";
+  if (keep) $("termPc").value = keep;
+  loadJobs();
+};
+async function loadJobs() {
+  const pc = $("termPc").value; if (!pc) return;
+  const { jobs } = await api("GET", `/v1/pcs/${pc}/jobs`);
+  $("jobRows").innerHTML = jobs.length ? jobs.map((j) => `<tr><td class="mono">${esc(j.command.slice(-1)[0])}</td><td class="dim">${when(j.createdAt)}</td>
+    <td><div class="row"><button class="small ghost" data-job="${j.id}" data-a="logs">Logs</button><button class="small danger" data-job="${j.id}" data-a="cancel">Stop</button></div></td></tr>`).join("")
+    : `<tr><td class="dim">No jobs yet. Tick "background" to start one.</td></tr>`;
+}
+$("termPc").onchange = loadJobs;
+$("jobRows").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return; const pc = $("termPc").value;
+  if (b.dataset.a === "logs") $("out").textContent = (await api("GET", `/v1/pcs/${pc}/jobs/${b.dataset.job}/logs`)).output || "(no output yet)";
+  else { await api("POST", `/v1/pcs/${pc}/jobs/${b.dataset.job}/cancel`); $("out").textContent = "Job stopped."; }
+};
+$("run").onclick = busy($("run"), async () => {
+  const pc = $("termPc").value, cmd = $("cmd").value; if (!pc || !cmd) return;
+  $("out").textContent = `$ ${cmd}\n…`;
+  try {
+    const r = await api("POST", `/v1/pcs/${pc}/exec`, { command: cmd, detach: $("detach").checked });
+    $("out").textContent = r.job ? `$ ${cmd}\nStarted in the background as ${r.job}.` : `$ ${cmd}\n${r.stdout}${r.stderr}\n[exit ${r.exitCode}]`;
+    if (r.job) loadJobs();
+  } catch (e) { $("out").textContent = e.message; }
+});
+$("cmd").onkeydown = (e) => { if (e.key === "Enter") $("run").click(); };
+$("upload").onclick = busy($("upload"), async () => {
+  const f = $("upFile").files[0], pc = $("termPc").value; if (!f || !pc) return;
+  let path = $("upPath").value; if (path.endsWith("/")) path += f.name;
+  try { await api("PUT", `/v1/pcs/${pc}/files?path=${encodeURIComponent(path)}`, f, true); $("fileMsg").innerHTML = `<span class="ok">Uploaded to ${esc(path)}</span>`; }
+  catch (e) { $("fileMsg").textContent = e.message; }
+});
+$("download").onclick = busy($("download"), async () => {
+  const pc = $("termPc").value, path = $("downPath").value; if (!pc || !path) return;
+  try { const blob = await api("GET", `/v1/pcs/${pc}/files?path=${encodeURIComponent(path)}`); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = path.split("/").pop(); a.click(); $("fileMsg").textContent = ""; }
+  catch (e) { $("fileMsg").textContent = e.message; }
+});
+
+/* ---------- billing ---------- */
+const kinds = { signup_bonus: "Welcome credit", topup: "Top-up", admin_grant: "Added by admin" };
+let provider = null;
+loaders.billing = async () => {
+  const b = await api("GET", "/v1/billing"); provider = b.payments; prices = b.prices;
+  $("bBalance").textContent = b.balanceText; $("bBurn").textContent = b.burnPerHourText + "/h";
+  $("bLeft").textContent = b.hoursLeft == null ? "–" : b.hoursLeft > 48 ? `${Math.round(b.hoursLeft / 24)} days` : `${b.hoursLeft} hours`;
+  $("bPrices").textContent = `₹${b.prices.cpuHour}/CPU·h + ₹${b.prices.gibHour}/GiB·h`;
+  $("payNote").textContent = provider.provider === "razorpay" ? "UPI, cards and netbanking through Razorpay." : provider.provider === "fake" ? "Development mode: payments are simulated, no money moves." : "Online payment is not set up on this server. Ask the admin for credit.";
+  $("pay").disabled = provider.provider === "none";
+  $("usageRows").innerHTML = b.usage.map((u) => `<tr><td>${u.day}</td><td>${u.hours}</td><td>${u.amountText}</td></tr>`).join("") || `<tr><td colspan="3" class="dim">No usage yet.</td></tr>`;
+  $("ledgerRows").innerHTML = b.ledger.map((l) => `<tr><td class="dim">${when(l.at)}</td><td>${kinds[l.kind] || l.kind}</td><td class="${l.amount < 0 ? "msg" : "ok"}">${l.amount < 0 ? "" : "+"}${l.amountText}</td></tr>`).join("") || `<tr><td colspan="3" class="dim">Nothing yet.</td></tr>`;
+  await refreshMe();
+};
+document.querySelectorAll("[data-amt]").forEach((b) => (b.onclick = () => { $("amt").value = b.dataset.amt; }));
+function razorpay() { return new Promise((ok, bad) => { if (window.Razorpay) return ok(); const s = document.createElement("script"); s.src = "https://checkout.razorpay.com/v1/checkout.js"; s.onload = ok; s.onerror = () => bad(new Error("could not load Razorpay")); document.head.appendChild(s); }); }
+$("pay").onclick = busy($("pay"), async () => {
+  $("payMsg").textContent = "";
+  try {
+    const order = await api("POST", "/v1/billing/orders", { amount: +$("amt").value });
+    if (order.provider === "fake") { await api("POST", "/v1/billing/verify", { orderId: order.orderId, paymentId: "pay_fake", signature: "fake" }); return loaders.billing(); }
+    await razorpay();
+    await new Promise((done) => new window.Razorpay({ key: order.keyId, order_id: order.orderId, amount: order.amountMinor, currency: order.currency, name: "Naav", description: "Credit", prefill: { email: order.email },
+      handler: async (r) => { try { await api("POST", "/v1/billing/verify", { orderId: r.razorpay_order_id, paymentId: r.razorpay_payment_id, signature: r.razorpay_signature }); } catch (e) { $("payMsg").textContent = e.message; } done(); },
+      modal: { ondismiss: done } }).open());
+    loaders.billing();
+  } catch (e) { $("payMsg").textContent = e.message; }
+});
+
+/* ---------- keys ---------- */
+loaders.keys = async () => {
+  const { keys } = await api("GET", "/v1/keys");
+  $("keyRows").innerHTML = keys.map((k) => `<tr><td>${esc(k.name)}</td><td class="mono">${k.prefix}…</td><td class="dim">${when(k.createdAt)}</td><td class="dim">${when(k.lastUsedAt)}</td>
+    <td><div class="row"><button class="small danger" data-key="${k.id}">Revoke</button></div></td></tr>`).join("") || `<tr><td colspan="5" class="dim">No keys.</td></tr>`;
+};
+$("makeKey").onclick = busy($("makeKey"), async () => { showKey((await api("POST", "/v1/keys", { name: $("keyName").value || "bot" })).apiKey); loaders.keys(); });
+$("keyRows").onclick = async (e) => { const id = e.target.dataset.key; if (!id || !confirm("Revoke this key? Bots using it stop working.")) return; await api("DELETE", `/v1/keys/${id}`); loaders.keys(); };
+
+/* ---------- account ---------- */
+loaders.account = () => { $("acctInfo").innerHTML = `${esc(me.email)} · ${me.verified ? '<span class="ok">email confirmed</span>' : "email not confirmed"} · member since ${when(me.createdAt)}<br><span class="dim">Limits: ${me.limits.maxPcs} PCs, up to ${me.limits.maxCpu} CPU and ${me.limits.maxMemoryGiB} GiB each, ${me.limits.maxTtl / 3600} hours per run.</span>`; };
+$("pwSave").onclick = busy($("pwSave"), async () => {
+  try { await api("POST", "/v1/account/password", { current: $("pwOld").value, password: $("pwNew").value }); $("pwMsg").innerHTML = '<span class="ok">Password changed. Other browsers were signed out.</span>'; }
+  catch (e) { $("pwMsg").textContent = e.message; }
+});
+$("logout").onclick = async () => { await api("POST", "/v1/auth/logout").catch(() => {}); localStorage.removeItem("naav_token"); location = "/app"; };
+
+/* ---------- admin ---------- */
+loaders.admin = async () => {
+  const [s, u, p, a] = await Promise.all([api("GET", "/v1/admin/stats"), api("GET", "/v1/admin/users"), api("GET", "/v1/admin/pcs"), api("GET", "/v1/admin/audit")]);
+  $("adminStats").innerHTML = [["Users", s.users], ["Running PCs", s.pcsRunning], ["Top-ups (all time)", s.revenueText], ["Usage today", s.usageTodayText]].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
+  $("userRows").innerHTML = u.users.map((x) => `<tr><td>${esc(x.email)}${x.admin ? ' <span class="pill">admin</span>' : ""}</td>
+    <td>${x.disabled ? '<span class="pill failed">disabled</span>' : x.verified ? '<span class="pill running">active</span>' : '<span class="pill stopped">unconfirmed</span>'}</td>
+    <td>${x.pcs} / ${x.maxPcs}</td><td>${x.balanceText}</td>
+    <td><div class="row"><button class="small ghost" data-u="${x.id}" data-a="credit">Add credit</button>${x.admin ? "" : `<button class="small ${x.disabled ? "ghost" : "danger"}" data-u="${x.id}" data-a="${x.disabled ? "enable" : "disable"}">${x.disabled ? "Enable" : "Disable"}</button>`}</div></td></tr>`).join("");
+  $("allPcRows").innerHTML = p.pcs.map((x) => `<tr><td>${esc(x.name)}<div class="dim mono" style="font-size:12px">${esc(x.handle || x.id)}</div></td><td>${esc(x.email)}</td>
+    <td><span class="pill ${x.status}">${x.status}</span></td><td>${x.cpu} CPU · ${x.memoryGiB} GiB</td><td>${x.costText}</td>
+    <td><div class="row"><button class="small danger" data-pc="${x.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="6" class="dim">No PCs.</td></tr>`;
+  $("auditRows").innerHTML = a.audit.slice(0, 40).map((x) => `<tr><td class="dim" style="white-space:nowrap">${when(x.at)}</td><td>${esc(x.email || "–")}</td><td class="mono">${esc(x.action)}</td></tr>`).join("");
+};
+$("userRows").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  let body;
+  if (b.dataset.a === "credit") { const v = prompt("Credit to add (₹):", "100"); if (!v) return; body = { credit: +v }; }
+  else body = { disabled: b.dataset.a === "disable" };
+  try { await api("POST", `/v1/admin/users/${b.dataset.u}`, body); } catch (err) { alert(err.message); }
+  loaders.admin();
+};
+$("allPcRows").onclick = async (e) => { const id = e.target.dataset.pc; if (!id || !confirm("Delete this user's PC?")) return; await api("DELETE", `/v1/admin/pcs/${id}`); loaders.admin(); };
+
+setInterval(() => { if (me && !$("shell").classList.contains("hidden") && location.hash.slice(1) in { "": 1, pcs: 1 }) loaders.pcs(); }, 30000);
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naav API docs</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .wrap { display: grid; grid-template-columns: 220px 1fr; max-width: 1120px; margin: 0 auto; gap: 40px; padding: 24px; }
+  nav { position: sticky; top: 24px; align-self: start; display: flex; flex-direction: column; gap: 6px; }
+  nav .brand { margin-bottom: 16px; }
+  nav a.sub { color: var(--dim); font-size: 14px; }
+  h1 { font-size: 30px; margin: 8px 0 8px; } h2 { margin: 40px 0 12px; font-size: 21px; padding-top: 8px; }
+  p { color: #c8cfda; }
+  table { margin: 10px 0 18px; } td:first-child { white-space: nowrap; }
+  .m { font-weight: 700; font-family: ui-monospace, monospace; font-size: 12.5px; padding: 2px 7px; border-radius: 5px; background: var(--panel2); border: 1px solid var(--line); }
+  .GET { color: #7cc0ff; } .POST { color: var(--ok); } .DELETE { color: var(--bad); } .PUT { color: var(--warn); }
+  pre { margin: 10px 0 16px; }
+  @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; } nav { position: static; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+    <a class="sub" href="#start">Quick start</a><a class="sub" href="#auth">Authentication</a><a class="sub" href="#pcs">PCs</a>
+    <a class="sub" href="#exec">Commands &amp; jobs</a><a class="sub" href="#files">Files</a><a class="sub" href="#desktop">Desktop</a>
+    <a class="sub" href="#billing">Billing</a><a class="sub" href="#errors">Errors</a><a class="sub" href="#sdk">Python SDK</a>
+    <a class="btn" href="/app" style="margin-top:14px;justify-content:center">Open dashboard</a>
+  </nav>
+  <main>
+    <h1>Naav API</h1>
+    <p>A JSON REST API for creating and driving cloud Linux PCs. Every request except signup and login sends an API key.</p>
+
+    <h2 id="start">Quick start</h2>
+<pre>export NAAV=<span class="origin"></span>
+export KEY=nv_live_...        # Dashboard → API keys
+
+# 1. create a PC
+curl -s -X POST $NAAV/v1/pcs -H "Authorization: Bearer $KEY" \
+  -d '{"name":"agent","cpu":1,"memoryGiB":2,"ttl":3600}'
+
+# 2. run a command
+curl -s -X POST $NAAV/v1/pcs/pc_.../exec -H "Authorization: Bearer $KEY" \
+  -d '{"command":"python3 -c \"print(2+2)\""}'
+
+# 3. delete it
+curl -s -X DELETE $NAAV/v1/pcs/pc_... -H "Authorization: Bearer $KEY"</pre>
+
+    <h2 id="auth">Authentication</h2>
+    <p>Send <code>Authorization: Bearer nv_live_…</code>. Create and revoke keys in the dashboard or with the API. Keys are shown once and stored only as hashes.</p>
+    <table>
+      <tr><td><span class="m POST">POST</span> /v1/auth/signup</td><td><code>{"email","password"}</code> → account and first API key</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/auth/login</td><td><code>{"email","password"}</code> → 7-day session token</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/auth/forgot</td><td><code>{"email"}</code> → emails a reset link</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/auth/reset</td><td><code>{"token","password"}</code></td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/me</td><td>account, balance and limits</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/keys</td><td>list API keys</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/keys</td><td><code>{"name"}</code> → new key</td></tr>
+      <tr><td><span class="m DELETE">DELETE</span> /v1/keys/{id}</td><td>revoke a key</td></tr>
+    </table>
+
+    <h2 id="pcs">PCs</h2>
+    <table>
+      <tr><td><span class="m POST">POST</span> /v1/pcs</td><td><code>{"name","cpu","memoryGiB","ttl","disposable"}</code>. <code>ttl</code> is seconds until the PC stops by itself. <code>disposable: true</code> deletes it when it stops.</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs</td><td>your PCs</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}</td><td>one PC, with live state</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/pcs/{id}/stop</td><td>stop and keep the disk; stopped PCs cost nothing</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/pcs/{id}/resume</td><td><code>{"ttl"}</code> start a stopped PC</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/pcs/{id}/extend</td><td><code>{"ttl"}</code> new time left for a running PC, from now</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}/usage</td><td>CPU, memory and disk counters</td></tr>
+      <tr><td><span class="m DELETE">DELETE</span> /v1/pcs/{id}</td><td>delete the PC and its disk</td></tr>
+    </table>
+<pre>{"id":"pc_7f3a91c2d4e5b6a7","name":"agent","status":"running","cpu":1,"memoryGiB":2,
+ "ttl":3600,"disposable":false,"vm":true,"expiresAt":1765300000,
+ "pricePerHour":2.0,"cost":0.13,"desktop":false}</pre>
+
+    <h2 id="exec">Commands &amp; jobs</h2>
+    <p>Commands run as root in <code>/workspace</code>. A string runs through <code>bash -lc</code>; a list runs as exact arguments. Synchronous calls wait up to 5 minutes; start longer work with <code>"detach": true</code>.</p>
+    <table>
+      <tr><td><span class="m POST">POST</span> /v1/pcs/{id}/exec</td><td><code>{"command": "make test"}</code> → <code>{"exitCode","stdout","stderr"}</code><br><code>{"command": [...], "detach": true}</code> → <code>{"job"}</code></td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}/jobs</td><td>recent background jobs</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}/jobs/{job}</td><td>state and exit code</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}/jobs/{job}/logs</td><td>output (first 1 MiB, kept 7 days)</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/pcs/{id}/jobs/{job}/cancel</td><td>stop a job</td></tr>
+    </table>
+
+    <h2 id="files">Files</h2>
+    <table>
+      <tr><td><span class="m PUT">PUT</span> /v1/pcs/{id}/files?path=/workspace/a.py</td><td>raw request body becomes the file (50 MiB max)</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/pcs/{id}/files?path=/workspace/out.txt</td><td>file bytes</td></tr>
+    </table>
+<pre>curl -X PUT "$NAAV/v1/pcs/pc_.../files?path=/workspace/app.py" \
+  -H "Authorization: Bearer $KEY" --data-binary @app.py</pre>
+
+    <h2 id="desktop">Desktop</h2>
+    <p><span class="m POST">POST</span> /v1/pcs/{id}/desktop returns a URL and sets a private cookie. Open the URL in the same browser to use the PC's graphical desktop (noVNC). <span class="m DELETE">DELETE</span> closes it. Idle desktops close after 30 minutes.</p>
+
+    <h2 id="billing">Billing</h2>
+    <p>Prepaid credit, charged by the minute for each running PC: CPU-hours plus GiB-hours. When credit runs out, running PCs are stopped (disks kept). New accounts get welcome credit.</p>
+    <table>
+      <tr><td><span class="m GET">GET</span> /v1/pricing</td><td>public prices</td></tr>
+      <tr><td><span class="m GET">GET</span> /v1/billing</td><td>balance, spending rate, usage by day, credits</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/billing/orders</td><td><code>{"amount": 500}</code> → payment order (Razorpay)</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/billing/verify</td><td><code>{"orderId","paymentId","signature"}</code> from checkout</td></tr>
+    </table>
+
+    <h2 id="errors">Errors</h2>
+<pre>{"error": {"code": "insufficient_credit", "message": "balance ₹0.40 is too low; add credit ..."}}</pre>
+    <table>
+      <tr><td>400 bad_request</td><td>invalid field; the message says which</td></tr>
+      <tr><td>401 unauthorized</td><td>missing, wrong or revoked key</td></tr>
+      <tr><td>402 insufficient_credit</td><td>top up first</td></tr>
+      <tr><td>403 quota / verify_email</td><td>PC limit reached, or email not confirmed</td></tr>
+      <tr><td>404 not_found</td><td>no such PC, job or key for this account</td></tr>
+      <tr><td>409 not_running</td><td>start the PC first</td></tr>
+      <tr><td>410 pc_gone</td><td>the PC expired or was deleted</td></tr>
+      <tr><td>429 rate_limited</td><td>slow down</td></tr>
+    </table>
+
+    <h2 id="sdk">Python SDK</h2>
+<pre>from naav.client import Naav
+
+naav = Naav("<span class="origin"></span>", "nv_live_...")
+pc = naav.create_pc(cpu=1, memory_gib=2, ttl=3600)
+naav.upload(pc["id"], "/workspace/job.py", open("job.py", "rb").read())
+job = naav.run(pc["id"], "python3 job.py", detach=True)["job"]
+print(naav.job(pc["id"], job))
+print(naav.job_logs(pc["id"], job))
+naav.delete_pc(pc["id"])</pre>
+    <p>A ready Telegram bot is in <code>naav/examples/telegram_bot.py</code>.</p>
+  </main>
+</div>
+<script>document.querySelectorAll(".origin").forEach((e) => (e.textContent = location.origin));</script>
+</body>
+</html>

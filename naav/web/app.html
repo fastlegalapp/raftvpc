@@ -66,7 +66,7 @@
     <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
     <a href="#pcs" data-view="pcs">▣ PCs</a>
     <a href="#terminal" data-view="terminal">❯ Terminal &amp; files</a>
-    <a href="#billing" data-view="billing">₹ Billing</a>
+    <a href="#billing" data-view="billing">◈ Billing</a>
     <a href="#keys" data-view="keys">⚿ API keys</a>
     <a href="#account" data-view="account">◎ Account</a>
     <a href="#admin" data-view="admin" class="hidden" id="adminLink">⚙ Admin</a>
@@ -126,7 +126,7 @@
       </div>
       <div class="card">
         <h2>Add credit</h2>
-        <div class="row amounts"><button class="ghost" data-amt="100">₹100</button><button class="ghost" data-amt="500">₹500</button><button class="ghost" data-amt="1000">₹1,000</button>
+        <div class="row amounts"><span id="amtChoices" class="row"></span>
           <label>Other amount <input id="amt" type="number" min="1" style="width:130px"></label><button id="pay">Pay</button></div>
         <div class="dim" style="margin-top:10px;font-size:13.5px" id="payNote"></div>
         <div id="payMsg" class="msg"></div>
@@ -239,6 +239,7 @@ async function refreshMe() {
   $("verifyBanner").classList.toggle("hidden", me.verified || !me.verificationRequired);
 }
 async function boot() {
+  if (q.get("paid") && token) { try { await api("POST", "/v1/billing/verify", { orderId: q.get("paid") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app#billing"); }
   if (q.get("verify")) { try { await api("POST", "/v1/auth/verify", { token: q.get("verify") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app"); }
   if (!token) return showAuth(q.get("reset") ? "reset" : q.get("signup") ? "signup" : "login");
   try { await refreshMe(); } catch { return; }
@@ -256,7 +257,7 @@ async function priceHint() {
   if (!me.billing) return;
   prices = prices || (await api("GET", "/v1/billing")).prices;
   const rate = +$("pcCpu").value * prices.cpuHour + +$("pcMem").value * prices.gibHour;
-  $("pcPrice").textContent = `₹${rate.toFixed(2)} per hour while running, charged by the minute. Stopped PCs are free.`;
+  $("pcPrice").textContent = `${me.symbol}${rate.toFixed(rate < 1 ? 3 : 2)} per hour while running, charged by the minute. Stopped PCs are free.`;
 }
 $("pcCpu").onchange = $("pcMem").onchange = priceHint;
 loaders.pcs = async () => {
@@ -345,19 +346,22 @@ loaders.billing = async () => {
   const b = await api("GET", "/v1/billing"); provider = b.payments; prices = b.prices;
   $("bBalance").textContent = b.balanceText; $("bBurn").textContent = b.burnPerHourText + "/h";
   $("bLeft").textContent = b.hoursLeft == null ? "–" : b.hoursLeft > 48 ? `${Math.round(b.hoursLeft / 24)} days` : `${b.hoursLeft} hours`;
-  $("bPrices").textContent = `₹${b.prices.cpuHour}/CPU·h + ₹${b.prices.gibHour}/GiB·h`;
-  $("payNote").textContent = provider.provider === "razorpay" ? "UPI, cards and netbanking through Razorpay." : provider.provider === "fake" ? "Development mode: payments are simulated, no money moves." : "Online payment is not set up on this server. Ask the admin for credit.";
+  $("bPrices").textContent = `${b.symbol}${b.prices.cpuHour}/CPU·h + ${b.symbol}${b.prices.gibHour}/GiB·h`;
+  $("amtChoices").innerHTML = b.topupChoices.map((v) => `<button class="ghost" data-amt="${v}">${b.symbol}${v.toLocaleString()}</button>`).join("");
+  if (!$("amt").value) $("amt").value = b.topupChoices[1];
+  $("payNote").textContent = provider.provider === "stripe" ? "Cards, Apple Pay and Google Pay through Stripe." : provider.provider === "razorpay" ? "UPI, cards and netbanking through Razorpay." : provider.provider === "fake" ? "Development mode: payments are simulated, no money moves." : "Online payment is not set up on this server. Ask the admin for credit.";
   $("pay").disabled = provider.provider === "none";
   $("usageRows").innerHTML = b.usage.map((u) => `<tr><td>${u.day}</td><td>${u.hours}</td><td>${u.amountText}</td></tr>`).join("") || `<tr><td colspan="3" class="dim">No usage yet.</td></tr>`;
   $("ledgerRows").innerHTML = b.ledger.map((l) => `<tr><td class="dim">${when(l.at)}</td><td>${kinds[l.kind] || l.kind}</td><td class="${l.amount < 0 ? "msg" : "ok"}">${l.amount < 0 ? "" : "+"}${l.amountText}</td></tr>`).join("") || `<tr><td colspan="3" class="dim">Nothing yet.</td></tr>`;
   await refreshMe();
 };
-document.querySelectorAll("[data-amt]").forEach((b) => (b.onclick = () => { $("amt").value = b.dataset.amt; }));
+$("amtChoices").onclick = (e) => { const b = e.target.closest("[data-amt]"); if (b) $("amt").value = b.dataset.amt; };
 function razorpay() { return new Promise((ok, bad) => { if (window.Razorpay) return ok(); const s = document.createElement("script"); s.src = "https://checkout.razorpay.com/v1/checkout.js"; s.onload = ok; s.onerror = () => bad(new Error("could not load Razorpay")); document.head.appendChild(s); }); }
 $("pay").onclick = busy($("pay"), async () => {
   $("payMsg").textContent = "";
   try {
     const order = await api("POST", "/v1/billing/orders", { amount: +$("amt").value });
+    if (order.checkoutUrl) { location = order.checkoutUrl; return; }
     if (order.provider === "fake") { await api("POST", "/v1/billing/verify", { orderId: order.orderId, paymentId: "pay_fake", signature: "fake" }); return loaders.billing(); }
     await razorpay();
     await new Promise((done) => new window.Razorpay({ key: order.keyId, order_id: order.orderId, amount: order.amountMinor, currency: order.currency, name: "Naav", description: "Credit", prefill: { email: order.email },
@@ -400,7 +404,7 @@ loaders.admin = async () => {
 $("userRows").onclick = async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   let body;
-  if (b.dataset.a === "credit") { const v = prompt("Credit to add (₹):", "100"); if (!v) return; body = { credit: +v }; }
+  if (b.dataset.a === "credit") { const v = prompt(`Credit to add (${me.symbol}):`, "10"); if (!v) return; body = { credit: +v }; }
   else body = { disabled: b.dataset.a === "disable" };
   try { await api("POST", `/v1/admin/users/${b.dataset.u}`, body); } catch (err) { alert(err.message); }
   loaders.admin();

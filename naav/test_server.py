@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 
@@ -140,16 +141,16 @@ class Flow(Base):
 
     def test_billing_and_metering(self):
         frank = self.user("frank@example.com")
-        self.assertEqual(frank.billing()["balance"], 20)
-        pc = frank.create_pc(cpu=2, memory_gib=4, ttl=7200)  # ₹4/hour
+        self.assertEqual(frank.billing()["balance"], 1)
+        pc = frank.create_pc(cpu=2, memory_gib=4, ttl=7200)  # $0.10/hour
         row = self.service.store.one("SELECT * FROM pcs WHERE id = ?", pc["id"])
         self.service.store.run(
             "UPDATE pcs SET metered_at = ? WHERE id = ?", row["metered_at"] - 1800, pc["id"]
         )
         self.service.meter()
         billing = frank.billing()
-        self.assertAlmostEqual(billing["balance"], 18, places=1)
-        self.assertEqual(billing["burnPerHour"], 4)
+        self.assertAlmostEqual(billing["balance"], 0.95, places=3)
+        self.assertAlmostEqual(billing["burnPerHour"], 0.10)
         self.assertAlmostEqual(billing["usage"][0]["hours"], 0.5, places=1)
         # Running out of credit stops the PC and blocks new ones.
         self.service.store.run("UPDATE users SET balance = 0 WHERE email = 'frank@example.com'")
@@ -200,7 +201,7 @@ class Flow(Base):
         ][0]
         self.assertEqual(self.code(lambda: target.request("GET", "/v1/admin/users")), "forbidden")
         admin.request("POST", f"/v1/admin/users/{hank['id']}", {"credit": 50})
-        self.assertEqual(target.billing()["balance"], 70)
+        self.assertEqual(target.billing()["balance"], 51)
         pc = target.create_pc()
         self.assertTrue(
             any(p["id"] == pc["id"] for p in admin.request("GET", "/v1/admin/pcs")["pcs"])
@@ -254,8 +255,27 @@ class RazorpaySignatures(unittest.TestCase):
         )
         self.assertFalse(provider.verify_webhook(body, "bad"))
 
+    def test_stripe_webhook(self):
+        provider = payments.Stripe("sk_test_x", "whsec_x")
+        body = json.dumps(
+            {"type": "checkout.session.completed",
+             "data": {"object": {"id": "cs_1", "payment_status": "paid", "payment_intent": "pi_1"}}}
+        ).encode()  # fmt: skip
+        stamp = str(int(time.time()))
+        good = hmac.new(b"whsec_x", stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+        self.assertEqual(
+            provider.webhook(body, {"Stripe-Signature": f"t={stamp},v1={good}"}), [("cs_1", "pi_1")]
+        )
+        with self.assertRaises(Exception):
+            provider.webhook(body, {"Stripe-Signature": f"t={stamp},v1=bad"})
+        old = str(int(time.time()) - 3600)
+        stale = hmac.new(b"whsec_x", old.encode() + b"." + body, hashlib.sha256).hexdigest()
+        self.assertFalse(provider.verify_webhook(body, f"t={old},v1={stale}"))
+
     def test_money(self):
-        self.assertEqual(settings.money(1234 * MICRO // 100), "₹12.34")
+        self.assertEqual(settings.money(1234 * MICRO // 100), "$12.34")
+        self.assertEqual(settings.money(MICRO // 1000), "$0.0010")
+        self.assertEqual(settings.money(5 * MICRO, "INR"), "₹5.00")
 
 
 if __name__ == "__main__":

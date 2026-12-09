@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from .config import MICRO, money
+from .config import MICRO, money, symbol
 from .errors import ApiError
 
 PBKDF2_ROUNDS = 310_000
@@ -273,6 +273,7 @@ class Service:
             "limits": self.limits(user),
             "verificationRequired": self.config["require_verify"],
             "billing": self.config["billing"],
+            "symbol": symbol(self.config["currency"]),
         }
 
     def limits(self, user):
@@ -384,6 +385,7 @@ class Service:
         return {
             "billing": c["billing"],
             "currency": c["currency"],
+            "symbol": symbol(c["currency"]),
             "cpuHour": c["price_cpu_hour"] / MICRO,
             "gibHour": c["price_gib_hour"] / MICRO,
             "signupCredit": c["signup_credit"] / MICRO,
@@ -413,6 +415,8 @@ class Service:
         return {
             "enabled": self.config["billing"],
             "currency": self.config["currency"],
+            "symbol": symbol(self.config["currency"]),
+            "topupChoices": [self.config["min_topup"] * factor / MICRO for factor in (1, 4, 10)],
             "balance": balance / MICRO,
             "balanceText": self.fmt(balance),
             "burnPerHour": burn / MICRO,
@@ -449,8 +453,17 @@ class Service:
             raise ApiError(
                 400, "bad_request", f"minimum top-up is {self.fmt(self.config['min_topup'])}"
             )
-        minor = micro // 10_000  # paise or cents
-        order = self.payments.create_order(minor, self.config["currency"], new_id("rcpt"))
+        minor = micro // 10_000  # cents or paise
+        order = self.payments.create_order(
+            minor,
+            self.config["currency"],
+            new_id("rcpt"),
+            {
+                "email": user["email"],
+                "user_id": user["id"],
+                "return_url": self.config["public_url"] + "/app",
+            },
+        )
         self.store.run(
             "INSERT INTO orders VALUES (?, ?, ?, 'created', ?, NULL, ?)",
             order["id"], user["id"], micro, self.payments.name, now(),
@@ -460,6 +473,7 @@ class Service:
             "orderId": order["id"],
             "amountMinor": minor,
             "currency": self.config["currency"],
+            "checkoutUrl": order.get("checkoutUrl"),
             **self.payments.public(),
             "email": user["email"],
         }
@@ -471,25 +485,16 @@ class Service:
         )
         if not order:
             raise ApiError(404, "not_found", "no such order")
-        payment_id = str(body.get("paymentId", ""))
-        if not self.payments.verify_checkout(order_id, payment_id, body.get("signature", "")):
-            raise ApiError(400, "bad_signature", "payment could not be verified")
-        self.credit_order(order_id, payment_id or "fake")
+        if order["status"] != "paid":
+            payment_id = self.payments.confirm(order_id, body)
+            if not payment_id:
+                raise ApiError(402, "not_paid", "the payment has not gone through")
+            self.credit_order(order_id, payment_id)
         return self.billing(user)
 
-    def webhook(self, raw, signature):
-        verify = getattr(self.payments, "verify_webhook", None)
-        if not verify or not verify(raw, signature):
-            raise ApiError(400, "bad_signature", "webhook signature mismatch")
-        event = json.loads(raw)
-        if event.get("event") in ("order.paid", "payment.captured"):
-            payload = event.get("payload", {})
-            payment = payload.get("payment", {}).get("entity", {})
-            order_id = payload.get("order", {}).get("entity", {}).get("id") or payment.get(
-                "order_id"
-            )
-            if order_id:
-                self.credit_order(order_id, payment.get("id", ""))
+    def webhook(self, raw, headers):
+        for order_id, payment_id in self.payments.webhook(raw, headers):
+            self.credit_order(order_id, payment_id)
         return {"ok": True}
 
     def credit_order(self, order_id, payment_id):

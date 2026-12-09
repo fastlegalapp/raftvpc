@@ -328,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def r_webhook(self, user, query):
         raw = self.read_body(1024 * 1024)
-        return self.service.webhook(raw, self.headers.get("X-Razorpay-Signature"))
+        return self.service.webhook(raw, self.headers)
 
     def r_admin_stats(self, user, query):
         return self.service.admin_stats(user)

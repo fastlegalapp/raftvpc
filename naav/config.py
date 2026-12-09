@@ -54,15 +54,17 @@ def load():
         "login_per_minute": env_int("NAAV_LOGIN_PER_MINUTE", 10),
         # Billing
         "billing": env_bool("NAAV_BILLING", True),
-        "currency": os.environ.get("NAAV_CURRENCY", "INR"),
-        "price_cpu_hour": round(env_float("NAAV_PRICE_CPU_HOUR", 1.0) * MICRO),
-        "price_gib_hour": round(env_float("NAAV_PRICE_GIB_HOUR", 0.5) * MICRO),
-        "signup_credit": round(env_float("NAAV_SIGNUP_CREDIT", 20) * MICRO),
-        "min_topup": round(env_float("NAAV_MIN_TOPUP", 100) * MICRO),
+        "currency": os.environ.get("NAAV_CURRENCY", "USD"),
+        "price_cpu_hour": round(env_float("NAAV_PRICE_CPU_HOUR", 0.03) * MICRO),
+        "price_gib_hour": round(env_float("NAAV_PRICE_GIB_HOUR", 0.01) * MICRO),
+        "signup_credit": round(env_float("NAAV_SIGNUP_CREDIT", 1) * MICRO),
+        "min_topup": round(env_float("NAAV_MIN_TOPUP", 5) * MICRO),
         "meter_seconds": env_int("NAAV_METER_SECONDS", 60),
         "reconcile_seconds": env_int("NAAV_RECONCILE_SECONDS", 300),
-        # Payments: razorpay, fake (development: every order is paid at once) or none
+        # Payments: stripe, razorpay, fake (development: every order is paid at once) or none
         "payments": os.environ.get("NAAV_PAYMENTS", "fake" if backend == "mock" else "none"),
+        "stripe_secret_key": os.environ.get("NAAV_STRIPE_SECRET_KEY", ""),
+        "stripe_webhook_secret": os.environ.get("NAAV_STRIPE_WEBHOOK_SECRET", ""),
         "razorpay_key_id": os.environ.get("NAAV_RAZORPAY_KEY_ID", ""),
         "razorpay_key_secret": os.environ.get("NAAV_RAZORPAY_KEY_SECRET", ""),
         "razorpay_webhook_secret": os.environ.get("NAAV_RAZORPAY_WEBHOOK_SECRET", ""),
@@ -81,6 +83,16 @@ def load():
     }
 
 
-def money(micro, currency="INR"):
-    symbol = {"INR": "₹", "USD": "$", "EUR": "€"}.get(currency, currency + " ")
-    return f"{symbol}{micro / MICRO:,.2f}"
+SYMBOLS = {"USD": "$", "INR": "₹", "EUR": "€", "GBP": "£"}
+
+
+def symbol(currency):
+    return SYMBOLS.get(currency, currency + " ")
+
+
+def money(micro, currency="USD"):
+    value = micro / MICRO
+    # Per-minute charges are fractions of a cent: show them instead of $0.00.
+    digits = 4 if 0 < abs(value) < 0.01 else 2
+    sign = "-" if value < 0 else ""
+    return f"{sign}{symbol(currency)}{abs(value):,.{digits}f}"

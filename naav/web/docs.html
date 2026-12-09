@@ -101,12 +101,12 @@ curl -s -X DELETE $NAAV/v1/pcs/pc_... -H "Authorization: Bearer $KEY"</pre>
     <table>
       <tr><td><span class="m GET">GET</span> /v1/pricing</td><td>public prices</td></tr>
       <tr><td><span class="m GET">GET</span> /v1/billing</td><td>balance, spending rate, usage by day, credits</td></tr>
-      <tr><td><span class="m POST">POST</span> /v1/billing/orders</td><td><code>{"amount": 500}</code> → payment order (Razorpay)</td></tr>
-      <tr><td><span class="m POST">POST</span> /v1/billing/verify</td><td><code>{"orderId","paymentId","signature"}</code> from checkout</td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/billing/orders</td><td><code>{"amount": 20}</code> → payment order; Stripe answers a <code>checkoutUrl</code></td></tr>
+      <tr><td><span class="m POST">POST</span> /v1/billing/verify</td><td><code>{"orderId"}</code> after Stripe checkout, or <code>{"orderId","paymentId","signature"}</code> from Razorpay</td></tr>
     </table>
 
     <h2 id="errors">Errors</h2>
-<pre>{"error": {"code": "insufficient_credit", "message": "balance ₹0.40 is too low; add credit ..."}}</pre>
+<pre>{"error": {"code": "insufficient_credit", "message": "balance $0.02 is too low; add credit ..."}}</pre>
     <table>
       <tr><td>400 bad_request</td><td>invalid field; the message says which</td></tr>
       <tr><td>401 unauthorized</td><td>missing, wrong or revoked key</td></tr>

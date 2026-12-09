@@ -163,6 +163,21 @@ Notes:
   include them) start faster, and guests without internet need that image.
 - Bots must stay within the account's limits: number of PCs, CPU, memory and run time.
 
+### Desktop and phone apps
+
+The fork (branch `claude/intelligent-knuth-ufl17i` of `fastlegalapp/OpenMausBot`) is
+branded Naav: app name, icons, installer files named `Naav-…` and updates from the fork's GitHub releases.
+
+| App | How to build it |
+| --- | --- |
+| Windows | GitHub → Actions → **Package Windows** → Run workflow on the branch; download the `windows-installer` artifact. Unsigned, so Windows SmartScreen warns until it is signed. |
+| Linux | Actions → **Package Linux** (AppImage, deb, rpm). |
+| Mac | On a Mac: `pnpm install && pnpm package:mac`. To open without warnings it must be signed and notarized with an Apple Developer ID ($99/year); `release.yml` does that once the `MAC_CERT_*` and `APPLE_API_*` secrets are set. |
+| iPhone and Android | No native app in the repo. The web app installs from the browser (**Add to Home Screen**, see the fork's `docs/phone-web-app.md`). A store app needs a wrapper (Capacitor or a Trusted Web Activity) and store accounts: Google Play $25 once, Apple $99/year plus a Mac with Xcode. |
+
+Updates reach installed apps only when the fork publishes GitHub releases that
+people can download (a public repository, or a separate public releases repository).
+
 ## Payments
 
 Prices are in US dollars by default (`NAAV_CURRENCY=USD`): $0.03 per CPU hour and

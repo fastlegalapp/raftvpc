@@ -759,3 +759,238 @@ class Plans(Base):
             "webhook-signature": "v1," + base64.b64encode(digest).decode(),
         }
         self.assertEqual(dodo.webhook(raw, headers), [state])
+
+
+class FakeBoat:
+    """A small boat.dev for tests: sandboxes, commands, files and desktops."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.boxes, self.files, self.calls, self.processes = {}, {}, [], {}
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send(self, status, body, raw=False):
+                data = body if raw else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self, method):
+                from urllib.parse import parse_qs, urlparse
+
+                url = urlparse(self.path)
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                if self.headers.get("Authorization") != "Bearer boat_test":
+                    return self.send(
+                        401, {"ok": False, "error": {"code": "unauthorized", "message": "bad key"}}
+                    )
+                parts = url.path.removeprefix("/api/v1/").split("/")
+                fake.calls.append((method, "/".join(parts), body))
+                box = fake.boxes.get(parts[1]) if len(parts) > 1 else None
+                if parts == ["sandboxes"] and method == "POST":
+                    sid = "bx_" + "".join(
+                        __import__("random").choice("23456789abcdefgh") for _ in range(8)
+                    )
+                    fake.boxes[sid] = {
+                        "id": sid,
+                        "name": body.get("name", ""),
+                        "state": "ready",
+                        "type": body["type"],
+                        "labels": body.get("labels", {}),
+                        "ttl": body["ttlSeconds"],
+                    }
+                    return self.send(
+                        202, {"ok": True, "sandbox": {"id": sid, "state": "provisioning"}}
+                    )
+                if parts == ["sandboxes"]:
+                    boxes = [b for b in fake.boxes.values() if b["labels"].get("naav") == "1"]
+                    return self.send(
+                        200, {"ok": True, "sandboxes": boxes, "pageInfo": {"hasMore": False}}
+                    )
+                if box is None:
+                    return self.send(
+                        404, {"ok": False, "error": {"code": "not_found", "message": "no sandbox"}}
+                    )
+                rest = parts[2:]
+                if not rest and method == "GET":
+                    return self.send(200, {"ok": True, "sandbox": box})
+                if not rest and method == "PATCH":
+                    box["ttl"] = body.get("ttlSeconds", box["ttl"])
+                    return self.send(200, {"ok": True})
+                if not rest and method == "DELETE":
+                    assert self.headers.get("X-Ascii-Confirm-Delete") == box["id"]
+                    del fake.boxes[box["id"]]
+                    return self.send(202, {"ok": True})
+                if rest == ["stop"]:
+                    box["state"] = "archived"
+                    return self.send(200, {"ok": True})
+                if rest == ["resume"]:
+                    box["state"] = "ready"
+                    return self.send(200, {"ok": True})
+                if rest == ["usage"]:
+                    return self.send(200, {"ok": True, "cpuSeconds": 12})
+                if rest == ["desktop"]:
+                    return self.send(
+                        200,
+                        {"ok": True, "desktopUrl": f"https://desk.example/{box['id']}?t=secret"},
+                    )
+                if box["state"] != "ready":
+                    return self.send(
+                        409,
+                        {"ok": False, "error": {"code": "sandbox_not_ready", "message": "stopped"}},
+                    )
+                if rest == ["commands"] and body.get("detached"):
+                    pid = len(fake.processes) + 1
+                    fake.processes[pid] = body["command"]
+                    return self.send(200, {"ok": True, "processId": pid})
+                if rest == ["commands"]:
+                    return self.send(
+                        200,
+                        {
+                            "ok": True,
+                            "exitCode": 0,
+                            "stdout": "boat: " + body["command"],
+                            "stderr": "",
+                        },
+                    )
+                if rest[:1] == ["commands"]:
+                    return self.send(
+                        200,
+                        {
+                            "running": False,
+                            "exitCode": 0,
+                            "stdout": fake.processes[int(rest[1])],
+                            "stderr": "",
+                        },
+                    )
+                if rest == ["files"] and method == "PUT":
+                    fake.files[body["path"]] = base64.b64decode(body["content"])
+                    return self.send(200, {"ok": True, "path": body["path"]})
+                if rest == ["artifacts"]:
+                    if query["path"] not in fake.files:
+                        return self.send(
+                            404, {"ok": False, "error": {"code": "not_found", "message": "missing"}}
+                        )
+                    return self.send(200, fake.files[query["path"]], raw=True)
+                return self.send(
+                    404, {"ok": False, "error": {"code": "not_found", "message": "route"}}
+                )
+
+            def do_GET(self):
+                self.handle_any("GET")
+
+            def do_POST(self):
+                self.handle_any("POST")
+
+            def do_PUT(self):
+                self.handle_any("PUT")
+
+            def do_PATCH(self):
+                self.handle_any("PATCH")
+
+            def do_DELETE(self):
+                self.handle_any("DELETE")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.api = f"http://127.0.0.1:{self.httpd.server_address[1]}/api/v1"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class BoatCloud(Base):
+    """PCs on boat.dev when Naav's own servers are full, chosen by the admin."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.boat = FakeBoat()
+        cls.overrides = {"boat_key": "boat_test", "boat_api": cls.boat.api, "max_pcs": 5}
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls.boat.close()
+
+    def admin(self):
+        return self.login("root@example.com")
+
+    def place(self, **body):
+        return self.admin().request("POST", "/v1/admin/placement", body)
+
+    def test_admin_chooses_boat_and_the_pc_works(self):
+        self.assertEqual(self.admin().request("GET", "/v1/admin/placement")["mode"], "auto")
+        self.assertEqual(self.place(mode="boat")["mode"], "boat")
+        alice = self.user("cloud-alice@example.com")
+        pc = alice.create_pc(cpu=2, memory_gib=4, ttl=600)
+        self.assertEqual(pc["status"], "running")
+        row = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])
+        self.assertTrue(row["handle"].startswith("boat:bx_"))
+        box = self.boat.boxes[row["handle"][5:]]
+        self.assertEqual((box["type"], box["labels"]["naav"]), ("small", "1"))
+        self.assertNotIn("boat", json.dumps(alice.get_pc(pc["id"])))  # people see a Naav PC
+        self.assertIn("boat: bash -lc 'echo hi'", alice.run(pc["id"], "echo hi")["stdout"])
+        job = alice.run(pc["id"], ["sleep", "5"], detach=True)["job"]
+        self.assertIn("sleep 5", alice.job_logs(pc["id"], job))
+        alice.upload(pc["id"], "/workspace/a.txt", b"hello")
+        self.assertEqual(alice.download(pc["id"], "/workspace/a.txt"), b"hello")
+        link = alice.request("POST", f"/v1/pcs/{pc['id']}/desktop")["url"]
+        self.assertTrue(link.startswith("https://desk.example/"))
+        self.assertEqual(alice.stop(pc["id"])["status"], "stopped")
+        self.assertEqual(box["state"], "archived")
+        self.assertEqual(alice.resume(pc["id"], ttl=600)["status"], "running")
+        self.service.reconcile()  # boat.dev PCs are not forgotten
+        self.assertEqual(alice.get_pc(pc["id"])["status"], "running")
+        pcs = self.admin().request("GET", "/v1/admin/pcs")["pcs"]
+        self.assertEqual([p["where"] for p in pcs if p["id"] == pc["id"]], ["boat.dev"])
+        alice.delete_pc(pc["id"])
+        self.assertNotIn(box["id"], self.boat.boxes)
+
+    def test_auto_fills_naav_first_then_boat(self):
+        self.place(mode="auto", localLimit=1)
+        bob = self.user("cloud-bob@example.com")
+        first, second = bob.create_pc(), bob.create_pc()
+        handles = [
+            self.service.store.one("SELECT handle FROM pcs WHERE id = ?", p["id"])["handle"]
+            for p in (first, second)
+        ]
+        self.assertFalse(handles[0].startswith("boat:"))
+        self.assertTrue(handles[1].startswith("boat:"))
+        self.place(mode="local", localLimit=0)
+        third = bob.create_pc()
+        handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", third["id"])[
+            "handle"
+        ]
+        self.assertFalse(handle.startswith("boat:"))
+        for pc in (first, second, third):
+            bob.delete_pc(pc["id"])
+        self.place(mode="auto")
+
+    def test_only_admins_choose(self):
+        carol = self.user("cloud-carol@example.com")
+        self.assertEqual(
+            self.code(lambda: carol.request("POST", "/v1/admin/placement", {"mode": "boat"})),
+            "forbidden",
+        )
+        self.assertEqual(self.code(lambda: self.place(mode="moon")), "bad_request")
+
+
+class NoBoat(Base):
+    def test_boat_needs_a_key(self):
+        admin = self.login("root@example.com")
+        view = admin.request("GET", "/v1/admin/placement")
+        self.assertFalse(view["boatReady"])
+        self.assertEqual(
+            self.code(lambda: admin.request("POST", "/v1/admin/placement", {"mode": "boat"})),
+            "boat_off",
+        )

@@ -108,6 +108,10 @@ CREATE TABLE IF NOT EXISTS plan_usage (
     used INTEGER NOT NULL DEFAULT 0,         -- computer-hours from the plan, in millionths
     PRIMARY KEY (user_id, month)
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,                    -- set by admins in the dashboard
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
     at INTEGER NOT NULL,
     user_id TEXT,
@@ -180,6 +184,17 @@ class Store:
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+
+    def setting(self, key, default=None):
+        row = self.one("SELECT value FROM settings WHERE key = ?", key)
+        return row["value"] if row else default
+
+    def set_setting(self, key, value):
+        self.run(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            key, str(value),
+        )  # fmt: skip
 
     def one(self, sql, *args):
         row = self.db().execute(sql, args).fetchone()

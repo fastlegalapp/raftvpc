@@ -174,8 +174,19 @@ print(naav.run(pc["id"], "uname -a")["stdout"])</pre>
     <section data-page="admin" class="hidden">
       <h1>Admin</h1>
       <div class="grid stats" id="adminStats"></div>
+      <div class="card"><h2>Where new PCs run</h2>
+        <div class="row" style="align-items:flex-end;gap:12px;flex-wrap:wrap">
+          <label style="flex:1;min-width:260px">Source<select id="placeMode">
+            <option value="auto">Auto: Naav's servers first, boat.dev when they are full</option>
+            <option value="local">Naav's servers only</option>
+            <option value="boat">boat.dev only</option></select></label>
+          <label style="width:200px">Naav servers full at (PCs)<input id="placeLimit" type="number" min="0" placeholder="0 = no limit"></label>
+          <button id="placeSave">Save</button>
+        </div>
+        <p class="dim" id="placeNote" style="margin-bottom:0"></p>
+      </div>
       <div class="card"><h2>Users</h2><table><thead><tr><th>Email</th><th>Status</th><th>PCs</th><th>Plan</th><th>Balance</th><th></th></tr></thead><tbody id="userRows"></tbody></table></div>
-      <div class="card"><h2>All PCs</h2><table><thead><tr><th>PC</th><th>Owner</th><th>Status</th><th>Size</th><th>Spent</th><th></th></tr></thead><tbody id="allPcRows"></tbody></table></div>
+      <div class="card"><h2>All PCs</h2><table><thead><tr><th>PC</th><th>Owner</th><th>Status</th><th>Size</th><th>Runs on</th><th>Spent</th><th></th></tr></thead><tbody id="allPcRows"></tbody></table></div>
       <div class="card"><h2>Audit log</h2><table><tbody id="auditRows"></tbody></table></div>
     </section>
   </main>
@@ -424,16 +435,27 @@ $("logout").onclick = async () => { await api("POST", "/v1/auth/logout").catch((
 
 /* ---------- admin ---------- */
 loaders.admin = async () => {
-  const [s, u, p, a] = await Promise.all([api("GET", "/v1/admin/stats"), api("GET", "/v1/admin/users"), api("GET", "/v1/admin/pcs"), api("GET", "/v1/admin/audit")]);
+  const [s, u, p, a, w] = await Promise.all([api("GET", "/v1/admin/stats"), api("GET", "/v1/admin/users"), api("GET", "/v1/admin/pcs"), api("GET", "/v1/admin/audit"), api("GET", "/v1/admin/placement")]);
+  renderPlacement(w);
   $("adminStats").innerHTML = [["Users", s.users], ["Running PCs", s.pcsRunning], ["Top-ups (all time)", s.revenueText], ["Usage today", s.usageTodayText]].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
   $("userRows").innerHTML = u.users.map((x) => `<tr><td>${esc(x.email)}${x.admin ? ' <span class="pill">admin</span>' : ""}</td>
     <td>${x.disabled ? '<span class="pill failed">disabled</span>' : x.verified ? '<span class="pill running">active</span>' : '<span class="pill stopped">unconfirmed</span>'}</td>
     <td>${x.pcs} / ${x.maxPcs}</td><td>${x.plan ? `<span class="pill agent">${esc(x.plan)}</span> <span class="dim" style="font-size:12px">till ${new Date(x.planUntil * 1000).toLocaleDateString()}</span>` : '<span class="dim">–</span>'}</td><td>${x.balanceText}</td>
     <td><div class="row"><button class="small ghost" data-u="${x.id}" data-a="credit">Add credit</button><button class="small ghost" data-u="${x.id}" data-a="plan">Set plan</button>${x.admin ? "" : `<button class="small ${x.disabled ? "ghost" : "danger"}" data-u="${x.id}" data-a="${x.disabled ? "enable" : "disable"}">${x.disabled ? "Enable" : "Disable"}</button>`}</div></td></tr>`).join("");
   $("allPcRows").innerHTML = p.pcs.map((x) => `<tr><td>${esc(x.name)}<div class="dim mono" style="font-size:12px">${esc(x.handle || x.id)}</div></td><td>${esc(x.email)}</td>
-    <td><span class="pill ${x.status}">${x.status}</span></td><td>${x.cpu} CPU · ${x.memoryGiB} GiB</td><td>${x.costText}</td>
-    <td><div class="row"><button class="small danger" data-pc="${x.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="6" class="dim">No PCs.</td></tr>`;
+    <td><span class="pill ${x.status}">${x.status}</span></td><td>${x.cpu} CPU · ${x.memoryGiB} GiB</td><td>${esc(x.where)}</td><td>${x.costText}</td>
+    <td><div class="row"><button class="small danger" data-pc="${x.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="dim">No PCs.</td></tr>`;
   $("auditRows").innerHTML = a.audit.slice(0, 40).map((x) => `<tr><td class="dim" style="white-space:nowrap">${when(x.at)}</td><td>${esc(x.email || "–")}</td><td class="mono">${esc(x.action)}</td></tr>`).join("");
+};
+function renderPlacement(w) {
+  $("placeMode").value = w.mode; $("placeLimit").value = w.localLimit || "";
+  for (const o of $("placeMode").options) o.disabled = o.value !== "local" && !w.boatReady;
+  $("placeNote").innerHTML = (w.boatReady ? "" : "boat.dev is not connected: set <span class=\"mono\">NAAV_BOAT_KEY</span> on the server to use it. ")
+    + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on Naav's servers, ${w.pcs.boat} on boat.dev. AI bots PCs always run on Naav's servers.`;
+}
+$("placeSave").onclick = async () => {
+  try { renderPlacement(await api("POST", "/v1/admin/placement", { mode: $("placeMode").value, localLimit: +$("placeLimit").value || 0 })); }
+  catch (e) { alert(e.message); }
 };
 $("userRows").onclick = async (e) => {
   const b = e.target.closest("button"); if (!b) return;

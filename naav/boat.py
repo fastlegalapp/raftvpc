@@ -22,7 +22,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .desktop import Desktops
 from .errors import ApiError
 from .guest import HOME, USER
 from .service import now
@@ -285,11 +284,7 @@ class Boat:
         if row["status"] in ("creating", "starting"):
             return 200, {"ok": True, "provisioning": True}
         self.running(row)
-        token = self.service.guarded(
-            row, lambda: self.service.desktops.link(row["id"], row["handle"])
-        )
-        url = self.service.config["public_url"] + Desktops.url(token)
-        return 200, {"ok": True, "desktopUrl": url}
+        return 200, {"ok": True, "desktopUrl": self.service.desktop_link(row, absolute=True)}
 
     def r_command(self, user, query, body, headers, sandbox):
         row = self.sandbox(user, sandbox)

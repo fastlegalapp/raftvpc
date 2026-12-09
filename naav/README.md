@@ -178,6 +178,32 @@ branded Naav: app name, icons, installer files named `Naav-…` and updates from
 Updates reach installed apps only when the fork publishes GitHub releases that
 people can download (a public repository, or a separate public releases repository).
 
+## Extra PCs from boat.dev
+
+When Naav's own servers are full, Naav can make the PC on [boat.dev](https://boat.dev)
+with Naav's own boat.dev account. People still see a Naav PC: same dashboard, API,
+billing and desktop button. Only admins see where each PC runs (**Admin → All PCs → Runs on**).
+
+1. Make a boat.dev API key (`boat api-key create naav`) and set it on the server:
+   `NAAV_BOAT_KEY=boat_...` (never commit it).
+2. In **Admin → Where new PCs run** pick:
+
+| Source | New PCs go to |
+| --- | --- |
+| Auto (default) | Naav's servers; boat.dev when they hold "Naav servers full at" PCs, or when Raft fails to make one |
+| Naav's servers only | Naav's servers, as before |
+| boat.dev only | boat.dev |
+
+Notes:
+
+- PCs with AI bots always run on Naav's servers (their bot app needs Naav's tunnel).
+- Sizes map to boat.dev machines: up to 2 CPU / 4 GiB is `small`, 4 / 8 `default`,
+  8 / 16 `large` (boat.dev $100 plan), 16 / 32 `xlarge` (boat.dev $250 plan).
+- The desktop of a boat.dev PC opens through boat.dev's own private link.
+- Throwaway PCs are deleted on boat.dev when they stop, as on Raft.
+- Naav pays boat.dev for these hours (about $0.018 an hour for `small` in boat.dev's
+  price list), and charges the person its own price.
+
 ## Payments
 
 Prices are in US dollars by default (`NAAV_CURRENCY=USD`): $0.03 per CPU hour and
@@ -341,6 +367,10 @@ server. Keep keys in an environment file readable only by the service user, not 
 | `NAAV_CURRENCY` | `USD` | currency |
 | `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `0.03` / `0.01` | price per running hour |
 | `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `1` / `5` | welcome credit, smallest top-up |
+| `NAAV_BOAT_KEY` | boat.dev API key for extra PCs (empty: off) |
+| `NAAV_BOAT_API` | boat.dev API base, default `https://boat.dev/api/v1` |
+| `NAAV_BOAT_MODE` | starting choice: `auto`, `local` or `boat` (admins change it in the dashboard) |
+| `NAAV_LOCAL_LIMIT` | Naav's servers count as full at this many PCs (0: never) |
 | `NAAV_EXTRA_HOUR` | `0.05` | price of a computer-hour past a plan's allowance |
 | `NAAV_DODO_PLAN_STARTER` / `_PRO` / `_MAX` | – | Dodo subscription products for the monthly plans |
 | `NAAV_PAYMENTS` | `none` (`fake` with mock) | `stripe`, `razorpay`, `dodo`, `fake` or `none` |

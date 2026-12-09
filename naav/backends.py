@@ -69,7 +69,7 @@ class RaftBackend:
             raise ApiError(502, "backend_error", message)
         return outcome
 
-    def create(self, *, cpu, memory_gib, ttl, disposable, owner, purpose):
+    def create(self, *, cpu, memory_gib, ttl, disposable, owner, purpose, kind=None):
         argv = ["new", "--ttl", str(ttl), "--cpu", str(cpu), "--memory", f"{memory_gib}GiB"]
         argv += ["--disposable" if disposable else "--persistent"]
         if self.location:

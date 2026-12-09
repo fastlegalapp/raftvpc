@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+from .cloud import MODES, is_boat, placement
 from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
@@ -885,7 +886,9 @@ class Service:
 
     def provision(self, user, pc_id, cpu, memory, ttl, disposable, name):
         try:
+            kind = self.store.one("SELECT kind FROM pcs WHERE id = ?", pc_id)["kind"]
             handle = self.backend.create(
+                kind=kind,
                 cpu=cpu,
                 memory_gib=memory,
                 ttl=ttl,
@@ -1123,9 +1126,18 @@ class Service:
     def open_desktop(self, user, pc_id):
         row = self.pc(user, pc_id)
         self.running(row)
-        token = self.guarded(row, lambda: self.desktops.link(row["id"], row["handle"]))
+        url = self.desktop_link(row)
         self.store.audit(user["id"], "pc.desktop", {"pc": pc_id})
-        return {"url": Desktops.url(token)}
+        return {"url": url}
+
+    def desktop_link(self, row, absolute=False):
+        """A private link to the PC's desktop: Naav's own tunnel, or the cloud's link."""
+        outside = getattr(self.backend, "desktop_url", None)
+        url = outside and self.guarded(row, lambda: outside(row["handle"]))
+        if url:
+            return url
+        token = self.guarded(row, lambda: self.desktops.link(row["id"], row["handle"]))
+        return (self.config["public_url"] if absolute else "") + Desktops.url(token)
 
     def close_desktop(self, user, pc_id):
         row = self.pc(user, pc_id, ready=False)
@@ -1302,7 +1314,11 @@ class Service:
             "SELECT p.*, u.email FROM pcs p JOIN users u ON u.id = p.user_id "
             "WHERE p.status IN ('running', 'stopped', 'creating', 'failed') ORDER BY p.created_at DESC LIMIT 500"
         )
-        return [{**self.pc_view(r), "email": r["email"], "handle": r["handle"]} for r in rows]
+        return [
+            {**self.pc_view(r), "email": r["email"], "handle": r["handle"],
+             "where": "boat.dev" if is_boat(r["handle"]) else "Naav"}
+            for r in rows
+        ]  # fmt: skip
 
     def admin_delete_pc(self, user, pc_id):
         self.admin_only(user)
@@ -1310,6 +1326,35 @@ class Service:
         if not row:
             raise ApiError(404, "not_found", "no such pc")
         return self.destroy(row, user["id"])
+
+    def admin_placement(self, user):
+        self.admin_only(user)
+        mode, limit = placement(self.store, self.config)
+        counts = self.store.one(
+            "SELECT SUM(handle LIKE 'boat:%') AS boat, SUM(handle NOT LIKE 'boat:%') AS local "
+            "FROM pcs WHERE status IN ('running', 'stopped', 'starting') AND handle IS NOT NULL"
+        )
+        return {
+            "mode": mode,
+            "localLimit": limit,
+            "boatReady": bool(self.config.get("boat_key")),
+            "pcs": {"local": counts["local"] or 0, "boat": counts["boat"] or 0},
+        }
+
+    def admin_set_placement(self, user, body):
+        self.admin_only(user)
+        if "mode" in body:
+            if body["mode"] not in MODES:
+                raise ApiError(400, "bad_request", "mode must be auto, local or boat")
+            if body["mode"] != "local" and not self.config.get("boat_key"):
+                raise ApiError(409, "boat_off", "set NAAV_BOAT_KEY on the server to use boat.dev")
+            self.store.set_setting("placement", body["mode"])
+        if "localLimit" in body:
+            self.store.set_setting("local_limit", self.bounded(body, "localLimit", 0, 0, 100000))
+        self.store.audit(
+            user["id"], "admin.placement", {k: body.get(k) for k in ("mode", "localLimit")}
+        )
+        return self.admin_placement(user)
 
     def admin_audit(self, user):
         self.admin_only(user)

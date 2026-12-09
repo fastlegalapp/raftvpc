@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import config as settings
 from . import payments
 from .backends import MockBackend, RaftBackend
+from .cloud import BoatBackend, Overflow, placement
 from .boat import Boat
 from .config import HERE, VERSION
 from .desktop import STARTING_PAGE, Desktops, pipe
@@ -69,6 +70,8 @@ ROUTES = [
     ("GET", r"/v1/admin/pcs", "admin_pcs"),
     ("DELETE", rf"/v1/admin/pcs/{P}", "admin_pc_delete"),
     ("GET", r"/v1/admin/audit", "admin_audit"),
+    ("GET", r"/v1/admin/placement", "admin_placement"),
+    ("POST", r"/v1/admin/placement", "admin_placement_set"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), name) for m, p, name in ROUTES]
 PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook", "tls_allowed"}
@@ -441,6 +444,12 @@ class Handler(BaseHTTPRequestHandler):
     def r_admin_pc_delete(self, user, query, pc):
         return self.service.admin_delete_pc(user, pc)
 
+    def r_admin_placement(self, user, query):
+        return self.service.admin_placement(user)
+
+    def r_admin_placement_set(self, user, query):
+        return self.service.admin_set_placement(user, self.json_body())
+
     def r_admin_audit(self, user, query):
         return {"audit": self.service.admin_audit(user)}
 
@@ -451,8 +460,19 @@ def build(config=None):
         backend = MockBackend()
     else:
         backend = RaftBackend(config["raft"], config["location"], config["vm"])
+    store = Store(config["db"])
+    if config["boat_key"]:
+        backend = Overflow(
+            backend,
+            BoatBackend(config["boat_api"], config["boat_key"]),
+            placement=lambda: placement(store, config),
+            local_count=lambda: store.one(
+                "SELECT COUNT(*) AS n FROM pcs WHERE status IN ('creating', 'starting', 'running') "
+                "AND handle IS NOT NULL AND handle NOT LIKE 'boat:%'"
+            )["n"],
+        )
     return Service(
-        Store(config["db"]),
+        store,
         backend,
         config,
         Mailer(config),

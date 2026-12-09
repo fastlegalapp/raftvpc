@@ -100,6 +100,11 @@ def load():
         "admin_whatsapp": os.environ.get("NAAV_ADMIN_WHATSAPP", ""),
         # AI bots: a PC can run its own bot server, reached at https://<name>.<bots_domain>.
         # Needs wildcard DNS for the domain pointing at Naav's HTTPS proxy.
+        # boat.dev: PCs for when Naav's own servers are full (naav/cloud.py).
+        "boat_key": os.environ.get("NAAV_BOAT_KEY", ""),
+        "boat_api": os.environ.get("NAAV_BOAT_API", "https://boat.dev/api/v1").rstrip("/"),
+        "boat_mode": os.environ.get("NAAV_BOAT_MODE", "auto"),
+        "local_limit": env_int("NAAV_LOCAL_LIMIT", 0),
         "bots_domain": os.environ.get("NAAV_BOTS_DOMAIN", "").strip(".").lower(),
         "bots_repo": os.environ.get(
             "NAAV_BOTS_REPO", "https://github.com/fastlegalapp/OpenMausBot.git"

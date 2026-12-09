@@ -174,6 +174,15 @@ print(naav.run(pc["id"], "uname -a")["stdout"])</pre>
     <section data-page="admin" class="hidden">
       <h1>Admin</h1>
       <div class="grid stats" id="adminStats"></div>
+      <div class="card"><h2>boat.dev API key</h2>
+        <p class="dim" style="margin-top:0">Extra PCs come from Naav's own boat.dev account. Make a key at boat.dev and paste it here; Naav checks it before saving and never shows it again.</p>
+        <div class="row" style="align-items:flex-end;gap:12px;flex-wrap:wrap">
+          <label style="flex:1;min-width:260px">Key<input id="boatKey" type="password" autocomplete="off" placeholder="boat_…"></label>
+          <button id="boatKeySave">Check and save</button>
+          <button class="ghost danger" id="boatKeyRemove">Remove</button>
+        </div>
+        <p class="dim" id="boatKeyNote" style="margin-bottom:0"></p>
+      </div>
       <div class="card"><h2>Where new PCs run</h2>
         <div class="row" style="align-items:flex-end;gap:12px;flex-wrap:wrap">
           <label style="flex:1;min-width:260px">Source<select id="placeMode">
@@ -450,9 +459,21 @@ loaders.admin = async () => {
 function renderPlacement(w) {
   $("placeMode").value = w.mode; $("placeLimit").value = w.localLimit || "";
   for (const o of $("placeMode").options) o.disabled = o.value !== "local" && !w.boatReady;
-  $("placeNote").innerHTML = (w.boatReady ? "" : "boat.dev is not connected: set <span class=\"mono\">NAAV_BOAT_KEY</span> on the server to use it. ")
+  $("boatKeyNote").textContent = w.boatReady
+    ? `Connected (key ${w.boatKey}${w.boatKeyFrom === "server" ? ", from the server's settings" : ""}).`
+    : "Not connected. PCs run only on Naav's servers.";
+  $("boatKeyRemove").classList.toggle("hidden", w.boatKeyFrom !== "dashboard");
+  $("placeNote").innerHTML = (w.boatReady ? "" : "Add a boat.dev API key above to use boat.dev. ")
     + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on Naav's servers, ${w.pcs.boat} on boat.dev. AI bots PCs always run on Naav's servers.`;
 }
+async function saveBoatKey(key) {
+  const b = $("boatKeySave"); b.disabled = true;
+  try { renderPlacement(await api("POST", "/v1/admin/placement", { boatKey: key })); $("boatKey").value = ""; }
+  catch (e) { $("boatKeyNote").textContent = e.message; }
+  finally { b.disabled = false; }
+}
+$("boatKeySave").onclick = () => { const v = $("boatKey").value.trim(); if (v) saveBoatKey(v); };
+$("boatKeyRemove").onclick = () => { if (confirm("Remove the boat.dev key? New PCs will run only on Naav's servers.")) saveBoatKey(""); };
 $("placeSave").onclick = async () => {
   try { renderPlacement(await api("POST", "/v1/admin/placement", { mode: $("placeMode").value, localLimit: +$("placeLimit").value || 0 })); }
   catch (e) { alert(e.message); }

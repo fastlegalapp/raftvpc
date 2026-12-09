@@ -59,7 +59,12 @@ class BoatBackend:
             url += "?" + urllib.parse.urlencode(query)
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.key}")
+        key = (headers or {}).pop("_key", None) or (self.key() if callable(self.key) else self.key)
+        if not key:
+            raise ApiError(
+                503, "cloud_unavailable", "boat.dev is not connected; add its key under Admin"
+            )
+        request.add_header("Authorization", f"Bearer {key}")
         request.add_header("Content-Type", "application/json")
         request.add_header("User-Agent", "naav")
         for name, value in (headers or {}).items():
@@ -77,6 +82,16 @@ class BoatBackend:
             return json.loads(payload or b"{}")
         except ValueError:
             raise ApiError(502, "backend_error", "boat.dev sent an answer that is not JSON")
+
+    def check(self, key):
+        """Whether boat.dev accepts this key, before an admin saves it."""
+        try:
+            self.request("GET", "/sandboxes", query={"limit": 1}, headers={"_key": key}, timeout=20)
+        except ApiError as error:
+            if error.code == "cloud_unavailable":
+                raise ApiError(400, "bad_key", "boat.dev did not accept this key")
+            raise
+        return True
 
     @staticmethod
     def failure(status, payload):
@@ -324,18 +339,19 @@ class Overflow:
     "auto" uses boat.dev only when Naav's servers are full (the limit) or failing.
     """
 
-    def __init__(self, local, cloud, *, placement=None, local_count=None):
+    def __init__(self, local, cloud, *, placement=None, local_count=None, connected=None):
         self.local = local
         self.cloud = cloud
         self.placement = placement or (lambda: ("auto", 0))
         self.local_count = local_count or (lambda: 0)
+        self.connected = connected or (lambda: True)
 
     def pick(self, handle):
         return self.cloud if is_boat(handle) else self.local
 
     def create(self, *, kind=None, **kwargs):
         mode, limit = self.placement()
-        if kind == "bots" or mode == "local":
+        if kind == "bots" or mode == "local" or not self.connected():
             return self.local.create(**kwargs)
         if mode == "boat" or (limit and self.local_count() >= limit):
             return self.cloud.create(**kwargs)
@@ -346,7 +362,12 @@ class Overflow:
                 raise
         return self.cloud.create(**kwargs)
 
+    def __getattr__(self, name):
+        return getattr(self.local, name)  # anything else the local backend offers
+
     def states(self):
+        if not self.connected():
+            return self.local.states()
         # Both or neither: a missing list would make reconciliation forget PCs.
         return {**self.local.states(), **self.cloud.states()}
 
@@ -374,6 +395,11 @@ class Overflow:
 
     def desktop(self, handle, port):
         return self.pick(handle).desktop(handle, port)
+
+
+def boat_key(store, config):
+    """The key an admin saved in the dashboard, else the server's NAAV_BOAT_KEY."""
+    return store.setting("boat_key") or config.get("boat_key") or ""
 
 
 def placement(store, config):

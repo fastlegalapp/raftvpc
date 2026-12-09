@@ -184,8 +184,10 @@ When Naav's own servers are full, Naav can make the PC on [boat.dev](https://boa
 with Naav's own boat.dev account. People still see a Naav PC: same dashboard, API,
 billing and desktop button. Only admins see where each PC runs (**Admin → All PCs → Runs on**).
 
-1. Make a boat.dev API key (`boat api-key create naav`) and set it on the server:
-   `NAAV_BOAT_KEY=boat_...` (never commit it).
+1. Make a boat.dev API key (`boat api-key create naav`) and paste it in
+   **Admin → boat.dev API key → Check and save**. Naav checks it with boat.dev, keeps it
+   in its database and shows only its last four characters. (Or set `NAAV_BOAT_KEY` on
+   the server; a key saved in the dashboard wins. Never commit a key.)
 2. In **Admin → Where new PCs run** pick:
 
 | Source | New PCs go to |
@@ -367,7 +369,7 @@ server. Keep keys in an environment file readable only by the service user, not 
 | `NAAV_CURRENCY` | `USD` | currency |
 | `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `0.03` / `0.01` | price per running hour |
 | `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `1` / `5` | welcome credit, smallest top-up |
-| `NAAV_BOAT_KEY` | boat.dev API key for extra PCs (empty: off) |
+| `NAAV_BOAT_KEY` | boat.dev API key for extra PCs, if not saved under Admin (empty: off) |
 | `NAAV_BOAT_API` | boat.dev API base, default `https://boat.dev/api/v1` |
 | `NAAV_BOAT_MODE` | starting choice: `auto`, `local` or `boat` (admins change it in the dashboard) |
 | `NAAV_LOCAL_LIMIT` | Naav's servers count as full at this many PCs (0: never) |

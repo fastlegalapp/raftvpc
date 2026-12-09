@@ -994,3 +994,38 @@ class NoBoat(Base):
             self.code(lambda: admin.request("POST", "/v1/admin/placement", {"mode": "boat"})),
             "boat_off",
         )
+
+
+class BoatKeyInDashboard(Base):
+    """An admin pastes the boat.dev key in the dashboard instead of the server's settings."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.boat = FakeBoat()
+        cls.overrides = {"boat_key": "", "boat_api": cls.boat.api}
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls.boat.close()
+
+    def test_admin_adds_checks_and_removes_the_key(self):
+        admin = self.login("root@example.com")
+        place = lambda body: admin.request("POST", "/v1/admin/placement", body)  # noqa: E731
+        self.assertEqual(self.code(lambda: place({"boatKey": "boat_wrong"})), "bad_key")
+        self.assertFalse(admin.request("GET", "/v1/admin/placement")["boatReady"])
+        view = place({"boatKey": " boat_test ", "mode": "boat"})
+        self.assertEqual(
+            (view["boatReady"], view["boatKey"], view["mode"]), (True, "…test", "boat")
+        )
+        self.assertNotIn("boat_test", json.dumps(view))
+        self.assertNotIn("boat_test", json.dumps(admin.request("GET", "/v1/admin/audit")))
+        pc = self.user("key-alice@example.com").create_pc()
+        handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])["handle"]
+        self.assertTrue(handle.startswith("boat:"))
+        view = place({"boatKey": ""})
+        self.assertEqual((view["boatReady"], view["mode"]), (False, "local"))
+        pc = self.user("key-bob@example.com").create_pc()
+        handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])["handle"]
+        self.assertFalse(handle.startswith("boat:"))

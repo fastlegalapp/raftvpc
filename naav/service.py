@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from .cloud import MODES, is_boat, placement
+from .cloud import MODES, boat_key, is_boat, placement
 from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
@@ -1334,20 +1334,35 @@ class Service:
             "SELECT SUM(handle LIKE 'boat:%') AS boat, SUM(handle NOT LIKE 'boat:%') AS local "
             "FROM pcs WHERE status IN ('running', 'stopped', 'starting') AND handle IS NOT NULL"
         )
+        key = boat_key(self.store, self.config)
         return {
-            "mode": mode,
+            "mode": mode if key else "local",
             "localLimit": limit,
-            "boatReady": bool(self.config.get("boat_key")),
+            "boatReady": bool(key),
+            # Never the key itself: just enough to tell keys apart.
+            "boatKey": f"…{key[-4:]}" if len(key) > 8 else ("set" if key else ""),
+            "boatKeyFrom": "dashboard"
+            if self.store.setting("boat_key")
+            else ("server" if key else ""),
             "pcs": {"local": counts["local"] or 0, "boat": counts["boat"] or 0},
         }
 
     def admin_set_placement(self, user, body):
         self.admin_only(user)
+        if "boatKey" in body:
+            key = body["boatKey"]
+            if not isinstance(key, str) or len(key) > 512 or any(c.isspace() for c in key.strip()):
+                raise ApiError(400, "bad_request", "boatKey must be a boat.dev API key")
+            key = key.strip()
+            if key:
+                self.backend.cloud.check(key)
+            self.store.set_setting("boat_key", key)
+            self.store.audit(user["id"], "admin.boat_key", {"set": bool(key)})
         if "mode" in body:
             if body["mode"] not in MODES:
                 raise ApiError(400, "bad_request", "mode must be auto, local or boat")
-            if body["mode"] != "local" and not self.config.get("boat_key"):
-                raise ApiError(409, "boat_off", "set NAAV_BOAT_KEY on the server to use boat.dev")
+            if body["mode"] != "local" and not boat_key(self.store, self.config):
+                raise ApiError(409, "boat_off", "add a boat.dev API key first")
             self.store.set_setting("placement", body["mode"])
         if "localLimit" in body:
             self.store.set_setting("local_limit", self.bounded(body, "localLimit", 0, 0, 100000))

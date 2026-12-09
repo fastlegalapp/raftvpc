@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import config as settings
 from . import payments
 from .backends import MockBackend, RaftBackend
-from .cloud import BoatBackend, Overflow, placement
+from .cloud import BoatBackend, Overflow, boat_key, placement
 from .boat import Boat
 from .config import HERE, VERSION
 from .desktop import STARTING_PAGE, Desktops, pipe
@@ -461,16 +461,16 @@ def build(config=None):
     else:
         backend = RaftBackend(config["raft"], config["location"], config["vm"])
     store = Store(config["db"])
-    if config["boat_key"]:
-        backend = Overflow(
-            backend,
-            BoatBackend(config["boat_api"], config["boat_key"]),
-            placement=lambda: placement(store, config),
-            local_count=lambda: store.one(
-                "SELECT COUNT(*) AS n FROM pcs WHERE status IN ('creating', 'starting', 'running') "
-                "AND handle IS NOT NULL AND handle NOT LIKE 'boat:%'"
-            )["n"],
-        )
+    backend = Overflow(
+        backend,
+        BoatBackend(config["boat_api"], lambda: boat_key(store, config)),
+        connected=lambda: bool(boat_key(store, config)),
+        placement=lambda: placement(store, config),
+        local_count=lambda: store.one(
+            "SELECT COUNT(*) AS n FROM pcs WHERE status IN ('creating', 'starting', 'running') "
+            "AND handle IS NOT NULL AND handle NOT LIKE 'boat:%'"
+        )["n"],
+    )
     return Service(
         store,
         backend,

@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from .cloud import MODES, boat_key, is_boat, placement
+from .cloud import Remotes, api_base, boat_key, placement, remote_id
 from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
@@ -1316,7 +1316,7 @@ class Service:
         )
         return [
             {**self.pc_view(r), "email": r["email"], "handle": r["handle"],
-             "where": "boat.dev" if is_boat(r["handle"]) else "Naav"}
+             "where": self.where(r["handle"])}
             for r in rows
         ]  # fmt: skip
 
@@ -1327,48 +1327,147 @@ class Service:
             raise ApiError(404, "not_found", "no such pc")
         return self.destroy(row, user["id"])
 
+    def where(self, handle):
+        where = getattr(self.backend, "where", None)
+        return where(handle) if where else "Naav"
+
     def admin_placement(self, user):
         self.admin_only(user)
         mode, limit = placement(self.store, self.config)
-        counts = self.store.one(
-            "SELECT SUM(handle LIKE 'boat:%') AS boat, SUM(handle NOT LIKE 'boat:%') AS local "
-            "FROM pcs WHERE status IN ('running', 'stopped', 'starting') AND handle IS NOT NULL"
-        )
+        places = {}
+        for row in self.store.all(
+            "SELECT handle FROM pcs WHERE status IN ('running', 'stopped', 'starting') "
+            "AND handle IS NOT NULL"
+        ):
+            place = remote_id(row["handle"]) or "local"
+            places[place] = places.get(place, 0) + 1
         key = boat_key(self.store, self.config)
+        servers = [
+            {"id": r["id"], "name": r["name"], "url": r["api"], "enabled": bool(r["enabled"]),
+             "apiKey": self.masked(r["api_key"]), "pcs": places.get(r["id"], 0)}
+            for r in self.store.all("SELECT * FROM servers ORDER BY created_at")
+        ]  # fmt: skip
+        choices = {"auto", "local"} | ({"boat"} if key else set())
+        choices |= {x["id"] for x in servers if x["enabled"]}
         return {
-            "mode": mode if key else "local",
+            "mode": mode if mode in choices else "local",
             "localLimit": limit,
             "boatReady": bool(key),
-            # Never the key itself: just enough to tell keys apart.
-            "boatKey": f"…{key[-4:]}" if len(key) > 8 else ("set" if key else ""),
+            # Never a key itself: just enough to tell keys apart.
+            "boatKey": self.masked(key),
             "boatKeyFrom": "dashboard"
             if self.store.setting("boat_key")
             else ("server" if key else ""),
-            "pcs": {"local": counts["local"] or 0, "boat": counts["boat"] or 0},
+            "servers": servers,
+            "pcs": {"local": places.get("local", 0), "boat": places.get("boat", 0)},
         }
+
+    @staticmethod
+    def masked(key):
+        return f"…{key[-4:]}" if len(key) > 8 else ("set" if key else "")
+
+    @staticmethod
+    def key_field(body, field, what):
+        key = body.get(field)
+        if not isinstance(key, str) or len(key) > 512 or any(c.isspace() for c in key.strip()):
+            raise ApiError(400, "bad_request", f"{field} must be {what}")
+        return key.strip()
 
     def admin_set_placement(self, user, body):
         self.admin_only(user)
         if "boatKey" in body:
-            key = body["boatKey"]
-            if not isinstance(key, str) or len(key) > 512 or any(c.isspace() for c in key.strip()):
-                raise ApiError(400, "bad_request", "boatKey must be a boat.dev API key")
-            key = key.strip()
+            key = self.key_field(body, "boatKey", "a boat.dev API key")
             if key:
-                self.backend.cloud.check(key)
+                Remotes.check_key(self.config["boat_api"], key, "boat.dev")
             self.store.set_setting("boat_key", key)
             self.store.audit(user["id"], "admin.boat_key", {"set": bool(key)})
         if "mode" in body:
-            if body["mode"] not in MODES:
-                raise ApiError(400, "bad_request", "mode must be auto, local or boat")
-            if body["mode"] != "local" and not boat_key(self.store, self.config):
+            mode = body["mode"]
+            server = isinstance(mode, str) and self.store.one(
+                "SELECT enabled FROM servers WHERE id = ?", mode
+            )
+            if mode not in ("auto", "local", "boat") and not server:
+                raise ApiError(400, "bad_request", "mode must be auto, local, boat or a server id")
+            if mode == "boat" and not boat_key(self.store, self.config):
                 raise ApiError(409, "boat_off", "add a boat.dev API key first")
-            self.store.set_setting("placement", body["mode"])
+            if server and not server["enabled"]:
+                raise ApiError(409, "server_off", "turn that server on first")
+            self.store.set_setting("placement", mode)
         if "localLimit" in body:
             self.store.set_setting("local_limit", self.bounded(body, "localLimit", 0, 0, 100000))
         self.store.audit(
             user["id"], "admin.placement", {k: body.get(k) for k in ("mode", "localLimit")}
         )
+        return self.admin_placement(user)
+
+    def server_name(self, body):
+        name = str(body.get("name") or "").strip()
+        if not 1 <= len(name) <= 60 or "\n" in name:
+            raise ApiError(400, "bad_request", "give the server a name of up to 60 characters")
+        return name
+
+    def admin_add_server(self, user, body):
+        """Another server that runs Naav: its URL and an API key of an account there."""
+        self.admin_only(user)
+        name = self.server_name(body)
+        api = api_base(body.get("url"))
+        key = self.key_field(body, "apiKey", "an API key of that server")
+        if not key:
+            raise ApiError(400, "bad_request", "add the server's API key")
+        Remotes.check_key(api, key, name)
+        server_id = new_id("srv")
+        self.store.run(
+            "INSERT INTO servers (id, name, api, api_key, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+            server_id, name, api, key, now(),
+        )  # fmt: skip
+        self.store.audit(user["id"], "admin.server_add", {"server": server_id, "url": api})
+        return self.admin_placement(user)
+
+    def admin_server(self, server_id):
+        row = self.store.one("SELECT * FROM servers WHERE id = ?", server_id)
+        if not row:
+            raise ApiError(404, "not_found", "no such server")
+        return row
+
+    def admin_update_server(self, user, server_id, body):
+        self.admin_only(user)
+        row = self.admin_server(server_id)
+        name = self.server_name(body) if "name" in body else row["name"]
+        api = api_base(body["url"]) if "url" in body else row["api"]
+        key = (
+            self.key_field(body, "apiKey", "an API key of that server")
+            if body.get("apiKey")
+            else row["api_key"]
+        )
+        if (api, key) != (row["api"], row["api_key"]):
+            Remotes.check_key(api, key, name)
+        enabled = int(bool(body.get("enabled", row["enabled"])))
+        self.store.run(
+            "UPDATE servers SET name = ?, api = ?, api_key = ?, enabled = ? WHERE id = ?",
+            name, api, key, enabled, server_id,
+        )  # fmt: skip
+        self.store.audit(
+            user["id"], "admin.server_update", {"server": server_id, "enabled": bool(enabled)}
+        )
+        return self.admin_placement(user)
+
+    def admin_delete_server(self, user, server_id):
+        self.admin_only(user)
+        self.admin_server(server_id)
+        busy = self.store.one(
+            "SELECT COUNT(*) AS n FROM pcs WHERE status NOT IN ('deleted', 'failed') AND handle LIKE ?",
+            server_id + ":%",
+        )["n"]
+        if busy:
+            raise ApiError(
+                409,
+                "server_busy",
+                f"{busy} PCs still run there; delete them or turn the server off",
+            )
+        self.store.run("DELETE FROM servers WHERE id = ?", server_id)
+        if self.store.setting("placement") == server_id:
+            self.store.set_setting("placement", "auto")
+        self.store.audit(user["id"], "admin.server_delete", {"server": server_id})
         return self.admin_placement(user)
 
     def admin_audit(self, user):

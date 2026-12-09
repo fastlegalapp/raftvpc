@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS pcs (
     kind TEXT NOT NULL DEFAULT 'pc',         -- 'pc', or 'agent' (set up for agent clients)
     boat_id TEXT UNIQUE,                     -- bx_... id on the Boat-compatible API
     boat_name TEXT,
+    boat_labels TEXT,                        -- JSON labels set through the Boat-compatible API
     next_proc INTEGER NOT NULL DEFAULT 1,
     bots_host TEXT UNIQUE,                   -- <name>.<bots_domain> of a PC with AI bots
     created_at INTEGER NOT NULL,
@@ -108,6 +109,14 @@ CREATE TABLE IF NOT EXISTS plan_usage (
     used INTEGER NOT NULL DEFAULT 0,         -- computer-hours from the plan, in millionths
     PRIMARY KEY (user_id, month)
 );
+CREATE TABLE IF NOT EXISTS servers (
+    id TEXT PRIMARY KEY,                     -- srv_...: another server that runs Naav
+    name TEXT NOT NULL,
+    api TEXT NOT NULL,                       -- https://host/api/v1
+    api_key TEXT NOT NULL,                   -- an API key of an account on that server
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,                    -- set by admins in the dashboard
     value TEXT NOT NULL
@@ -143,6 +152,7 @@ class Store:
             ("kind", "TEXT NOT NULL DEFAULT 'pc'"),
             ("boat_id", "TEXT"),
             ("boat_name", "TEXT"),
+            ("boat_labels", "TEXT"),
             ("next_proc", "INTEGER NOT NULL DEFAULT 1"),
             ("bots_host", "TEXT"),
         ],

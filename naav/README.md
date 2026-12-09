@@ -206,6 +206,25 @@ Notes:
 - Naav pays boat.dev for these hours (about $0.018 an hour for `small` in boat.dev's
   price list), and charges the person its own price.
 
+## PCs from your other servers
+
+If Raft runs on more servers, install Naav on each of them too (same steps as above).
+Every Naav answers the Boat-style API at `/api/v1`, so this Naav can make PCs there:
+
+1. On the other server, sign up (the first account is its admin), give that account
+   credit or a plan (**Admin → Add credit / Set plan**) and a high enough PC limit,
+   and copy its API key (**API keys**).
+2. Here, in **Admin → Other servers**, enter a name, the server's URL
+   (`https://pc2.naavbot.com`) and that key, then **Check and add**. Naav checks the
+   key first, keeps it in its database and shows only its last four characters.
+3. In **Where new PCs run** pick **Auto** (this server first, then the other servers
+   in the order you added them, then boat.dev), or one place only. **This server full
+   at** sets when Auto moves on.
+
+People see an ordinary Naav PC; the desktop link opens on the server that runs it.
+**Turn off** stops new PCs going to a server; **Remove** works once no PCs run there.
+PCs with AI bots always run on this server.
+
 ## Payments
 
 Prices are in US dollars by default (`NAAV_CURRENCY=USD`): $0.03 per CPU hour and

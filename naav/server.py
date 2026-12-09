@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import config as settings
 from . import payments
 from .backends import MockBackend, RaftBackend
-from .cloud import BoatBackend, Overflow, boat_key, placement
+from .cloud import Overflow, Remotes, placement
 from .boat import Boat
 from .config import HERE, VERSION
 from .desktop import STARTING_PAGE, Desktops, pipe
@@ -72,6 +72,9 @@ ROUTES = [
     ("GET", r"/v1/admin/audit", "admin_audit"),
     ("GET", r"/v1/admin/placement", "admin_placement"),
     ("POST", r"/v1/admin/placement", "admin_placement_set"),
+    ("POST", r"/v1/admin/servers", "admin_server_add"),
+    ("POST", r"/v1/admin/servers/(?P<server>srv_[0-9a-f]+)", "admin_server_update"),
+    ("DELETE", r"/v1/admin/servers/(?P<server>srv_[0-9a-f]+)", "admin_server_delete"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), name) for m, p, name in ROUTES]
 PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook", "tls_allowed"}
@@ -450,6 +453,15 @@ class Handler(BaseHTTPRequestHandler):
     def r_admin_placement_set(self, user, query):
         return self.service.admin_set_placement(user, self.json_body())
 
+    def r_admin_server_add(self, user, query):
+        return self.service.admin_add_server(user, self.json_body())
+
+    def r_admin_server_update(self, user, query, server):
+        return self.service.admin_update_server(user, server, self.json_body())
+
+    def r_admin_server_delete(self, user, query, server):
+        return self.service.admin_delete_server(user, server)
+
     def r_admin_audit(self, user, query):
         return {"audit": self.service.admin_audit(user)}
 
@@ -463,12 +475,11 @@ def build(config=None):
     store = Store(config["db"])
     backend = Overflow(
         backend,
-        BoatBackend(config["boat_api"], lambda: boat_key(store, config)),
-        connected=lambda: bool(boat_key(store, config)),
+        Remotes(store, config),
         placement=lambda: placement(store, config),
         local_count=lambda: store.one(
             "SELECT COUNT(*) AS n FROM pcs WHERE status IN ('creating', 'starting', 'running') "
-            "AND handle IS NOT NULL AND handle NOT LIKE 'boat:%'"
+            "AND handle IS NOT NULL AND handle NOT LIKE 'boat:%' AND handle NOT LIKE 'srv\\_%' ESCAPE '\\'"
         )["n"],
     )
     return Service(

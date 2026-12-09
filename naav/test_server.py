@@ -1029,3 +1029,75 @@ class BoatKeyInDashboard(Base):
         pc = self.user("key-bob@example.com").create_pc()
         handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])["handle"]
         self.assertFalse(handle.startswith("boat:"))
+
+
+class OtherServer(Base):
+    """A second Naav server gives PCs through its /api/v1, with a key an admin adds here."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.remote_tmp = tempfile.TemporaryDirectory()
+        config = {**settings.load(), "backend": "mock", "payments": "fake", "max_pcs": 5,
+                  "db": os.path.join(cls.remote_tmp.name, "r.db"), "rate_per_minute": 0,
+                  "login_per_minute": 0, "require_verify": False, "port": 0}  # fmt: skip
+        cls.remote = server.build(config)
+        cls.remote_httpd = server.serve(cls.remote)
+        cls.remote_url = f"http://127.0.0.1:{cls.remote_httpd.server_address[1]}"
+        cls.remote.config["public_url"] = cls.remote_url
+        threading.Thread(target=cls.remote_httpd.serve_forever, daemon=True).start()
+        owner = Naav(cls.remote_url)
+        owner.signup("naav@example.com", "correct-horse")  # admin of the second server
+        me = owner.me()
+        owner.request("POST", f"/v1/admin/users/{me['id']}", {"credit": 100})
+        cls.remote_key = owner.api_key
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls.remote_httpd.shutdown()
+        cls.remote_httpd.server_close()
+        cls.remote.store.close_thread()
+        cls.remote_tmp.cleanup()
+
+    def test_admin_adds_a_server_and_its_pcs_work(self):
+        admin = self.login("root@example.com")
+        add = lambda key: admin.request(  # noqa: E731
+            "POST", "/v1/admin/servers", {"name": "Pune", "url": self.remote_url, "apiKey": key}
+        )
+        self.assertEqual(self.code(lambda: add("nv_live_wrong")), "bad_key")
+        view = add(self.remote_key)
+        server_id = view["servers"][0]["id"]
+        self.assertNotIn(self.remote_key, json.dumps(view))
+        self.assertEqual(view["servers"][0]["url"], self.remote_url + "/api/v1")
+        admin.request("POST", "/v1/admin/placement", {"mode": server_id})
+        alice = self.user("srv-alice@example.com")
+        pc = alice.create_pc(cpu=2, memory_gib=4, ttl=600)
+        self.assertEqual(pc["status"], "running")
+        handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])["handle"]
+        self.assertTrue(handle.startswith(server_id + ":bx_"))
+        far = self.remote.store.one("SELECT * FROM pcs WHERE boat_id = ?", handle.split(":")[1])
+        self.assertEqual(json.loads(far["boat_labels"])["naav"], "1")
+        self.assertEqual(alice.run(pc["id"], "echo hi")["exitCode"], 0)
+        alice.upload(pc["id"], "/workspace/a.txt", b"hello")
+        self.assertEqual(alice.download(pc["id"], "/workspace/a.txt"), b"hello")
+        self.assertIn(
+            self.remote_url + "/d/", alice.request("POST", f"/v1/pcs/{pc['id']}/desktop")["url"]
+        )
+        self.assertEqual(alice.stop(pc["id"])["status"], "stopped")
+        self.assertEqual(alice.resume(pc["id"], ttl=600)["status"], "running")
+        self.service.reconcile()
+        self.assertEqual(alice.get_pc(pc["id"])["status"], "running")
+        pcs = admin.request("GET", "/v1/admin/pcs")["pcs"]
+        self.assertEqual([p["where"] for p in pcs if p["id"] == pc["id"]], ["Pune"])
+        self.assertEqual(
+            self.code(lambda: admin.request("DELETE", f"/v1/admin/servers/{server_id}")),
+            "server_busy",
+        )
+        alice.delete_pc(pc["id"])
+        self.assertEqual(
+            self.remote.store.one("SELECT status FROM pcs WHERE id = ?", far["id"])["status"],
+            "deleted",
+        )
+        view = admin.request("DELETE", f"/v1/admin/servers/{server_id}")
+        self.assertEqual((view["servers"], view["mode"]), ([], "auto"))

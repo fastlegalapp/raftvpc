@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .errors import ApiError
-from .guest import HOME, USER
+from .guest import HOME, SYNC_LIMIT, USER
 from .service import now
 
 SANDBOX = r"(?P<sandbox>bx_[23456789abcdefghjkmnpqrstuvwxyz]{8})"
@@ -38,6 +38,8 @@ ROUTES = [
     ("POST", rf"/sandboxes/{SANDBOX}/desktop", "desktop"),
     ("POST", rf"/sandboxes/{SANDBOX}/commands", "command"),
     ("GET", rf"/sandboxes/{SANDBOX}/commands/(?P<process>[0-9]{{1,15}})", "process"),
+    ("DELETE", rf"/sandboxes/{SANDBOX}/commands/(?P<process>[0-9]{{1,15}})", "process_stop"),
+    ("GET", rf"/sandboxes/{SANDBOX}/usage", "usage"),
     ("GET", rf"/sandboxes/{SANDBOX}/artifacts", "artifact"),
     ("GET", rf"/sandboxes/{SANDBOX}/files", "file_read"),
     ("PUT", rf"/sandboxes/{SANDBOX}/files", "file_write"),
@@ -56,6 +58,9 @@ STATES = {
 ARTIFACT_LIMIT = 8 * 1024 * 1024
 FILE_LIMIT = 5 * 1024 * 1024
 OUTPUT_LIMIT = 4 * 1024 * 1024
+ROOT_LIMIT = 600  # longest root command, as on boat.dev
+# boat.dev machine types, so another Naav can ask for a size: type -> (CPU, GiB).
+TYPES = {"small": (2, 4), "default": (4, 8), "large": (8, 16), "xlarge": (16, 32)}
 UUID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
@@ -111,6 +116,9 @@ class Boat:
             "state": STATES.get(row["status"], "error"),
             "desktopAvailable": row["status"] == "running",
             "createdAt": iso(row["created_at"]),
+            "labels": json.loads(row["boat_labels"] or "{}"),
+            "vcpu": row["cpu"],
+            "memoryGB": row["memory_gib"],
             "naavPc": row["id"],
         }
 
@@ -159,6 +167,9 @@ class Boat:
             "AND status != 'deleted' ORDER BY created_at",
             user["id"],
         )
+        for wanted in query.get("label") or []:
+            name, _, value = wanted.partition("=")
+            rows = [r for r in rows if json.loads(r["boat_labels"] or "{}").get(name) == value]
         return 200, {
             "ok": True,
             "type": "sandbox.list",
@@ -191,14 +202,35 @@ class Boat:
         if not isinstance(ttl, int) or isinstance(ttl, bool):
             ttl = limits["maxTtl"]
         ttl = max(600, min(ttl, limits["maxTtl"]))
+        request = {"agent": True, "ttl": ttl}
+        if body.get("type") in TYPES:
+            cpu, memory = TYPES[body["type"]]
+            request.update(
+                cpu=min(cpu, limits["maxCpu"]), memoryGiB=min(memory, limits["maxMemoryGiB"])
+            )
+        labels = body.get("labels") or {}
+        if (
+            not isinstance(labels, dict)
+            or len(labels) > 20
+            or not all(
+                isinstance(k, str) and isinstance(v, str) and len(k) <= 63 and len(v) <= 256
+                for k, v in labels.items()
+            )
+        ):
+            raise ApiError(400, "bad_request", "labels must be up to 20 short text values")
         try:
-            pc = self.service.create_pc(user, {"agent": True, "ttl": ttl})
+            pc = self.service.create_pc(user, request)
         except BaseException:
             if key:
                 self.store.run(
                     "DELETE FROM boat_creates WHERE user_id = ? AND idem_key = ?", user["id"], key
                 )
             raise
+        name = body.get("name")
+        self.store.run(
+            "UPDATE pcs SET boat_labels = ?, boat_name = COALESCE(?, boat_name) WHERE id = ?",
+            json.dumps(labels), name[:100] if isinstance(name, str) and name.strip() else None, pc["id"],
+        )  # fmt: skip
         if key:
             self.store.run(
                 "UPDATE boat_creates SET pc_id = ? WHERE user_id = ? AND idem_key = ?",
@@ -226,6 +258,13 @@ class Boat:
                 "UPDATE pcs SET boat_name = ?, name = ?, updated_at = ? WHERE id = ?",
                 name, label, now(), row["id"],
             )  # fmt: skip
+        ttl = body.get("ttlSeconds")
+        if ttl is not None:
+            if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl < 1:
+                raise ApiError(400, "bad_request", "ttlSeconds must be a whole number of seconds")
+            if row["status"] == "running":
+                limit = self.service.limits(user)["maxTtl"]
+                self.service.lifecycle(user, row["id"], "extend", {"ttl": max(60, min(ttl, limit))})
         return 200, {"ok": True, "sandbox": self.view(self.sandbox(user, sandbox))}
 
     def r_delete(self, user, query, body, headers, sandbox):
@@ -272,7 +311,11 @@ class Boat:
     def r_resume(self, user, query, body, headers, sandbox):
         row = self.sandbox(user, sandbox)
         if row["status"] == "stopped":
-            self.service.lifecycle(user, row["id"], "resume", {})
+            ttl = body.get("ttlSeconds")
+            wanted = {}
+            if isinstance(ttl, int) and not isinstance(ttl, bool) and ttl > 0:
+                wanted["ttl"] = max(60, min(ttl, self.service.limits(user)["maxTtl"]))
+            self.service.lifecycle(user, row["id"], "resume", wanted)
         elif row["status"] in ("creating", "starting"):
             raise ApiError(409, "already_starting", "the sandbox is already starting")
         elif row["status"] != "running":
@@ -303,7 +346,23 @@ class Boat:
                 self.store.run("UPDATE pcs SET next_proc = ? WHERE id = ?", process + 1, row["id"])
             self.service.guarded(row, lambda: guest.start(row["handle"], process, command))
             return 200, {"ok": True, "processId": process}
-        result = self.service.guarded(row, lambda: guest.run(row["handle"], command))
+        if body.get("user") == "root":
+            # The PC's owner may run as root: Naav's own setup does, like boat.dev's.
+            limit = body.get("timeoutSeconds")
+            limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else SYNC_LIMIT
+            limit = max(1, min(limit, ROOT_LIMIT))
+            result = self.service.guarded(
+                row,
+                lambda: self.service.backend.exec(
+                    row["handle"],
+                    ["timeout", "-s", "TERM", "-k", "5", str(limit), "bash", "-c", command],
+                    timeout=limit + 30,
+                ),
+            )
+            if result["exitCode"] == 124:
+                result = {**result, "exitCode": 143, "signal": "SIGTERM", "timedOut": True}
+        else:
+            result = self.service.guarded(row, lambda: guest.run(row["handle"], command))
         answer = {
             "ok": True,
             "exitCode": result["exitCode"],
@@ -313,6 +372,22 @@ class Boat:
         if result.get("timedOut"):
             answer.update(timedOut=True, signal=result.get("signal", "SIGTERM"))
         return 200, answer
+
+    def r_process_stop(self, user, query, body, headers, sandbox, process):
+        row = self.sandbox(user, sandbox)
+        self.running(row)
+        self.service.guarded(
+            row,
+            lambda: self.service.backend.exec(
+                row["handle"], ["systemctl", "stop", f"naav-proc-{int(process)}"], timeout=60
+            ),
+        )
+        return 200, {"ok": True, "processId": int(process), "running": False, "signaled": True}
+
+    def r_usage(self, user, query, body, headers, sandbox):
+        row = self.sandbox(user, sandbox)
+        usage = self.service.lifecycle(user, row["id"], "usage", {})
+        return 200, {"ok": True, "usage": usage}
 
     def r_process(self, user, query, body, headers, sandbox, process):
         row = self.sandbox(user, sandbox)

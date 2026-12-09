@@ -183,13 +183,21 @@ print(naav.run(pc["id"], "uname -a")["stdout"])</pre>
         </div>
         <p class="dim" id="boatKeyNote" style="margin-bottom:0"></p>
       </div>
+      <div class="card"><h2>Other servers</h2>
+        <p class="dim" style="margin-top:0">Another server that runs Naav (with Raft) can give PCs too. On that server, sign in as the account Naav should use, give it credit or a plan and enough PCs, make an API key, then add the server here.</p>
+        <table><thead><tr><th>Server</th><th>Key</th><th>PCs</th><th>Status</th><th></th></tr></thead><tbody id="serverRows"></tbody></table>
+        <div class="row" style="align-items:flex-end;gap:12px;flex-wrap:wrap;margin-top:12px">
+          <label style="width:180px">Name<input id="srvName" placeholder="Pune office"></label>
+          <label style="flex:1;min-width:220px">URL<input id="srvUrl" placeholder="https://pc2.naavbot.com"></label>
+          <label style="flex:1;min-width:200px">API key<input id="srvKey" type="password" autocomplete="off" placeholder="nv_live_…"></label>
+          <button id="srvAdd">Check and add</button>
+        </div>
+        <p class="dim" id="srvNote" style="margin-bottom:0"></p>
+      </div>
       <div class="card"><h2>Where new PCs run</h2>
         <div class="row" style="align-items:flex-end;gap:12px;flex-wrap:wrap">
-          <label style="flex:1;min-width:260px">Source<select id="placeMode">
-            <option value="auto">Auto: Naav's servers first, boat.dev when they are full</option>
-            <option value="local">Naav's servers only</option>
-            <option value="boat">boat.dev only</option></select></label>
-          <label style="width:200px">Naav servers full at (PCs)<input id="placeLimit" type="number" min="0" placeholder="0 = no limit"></label>
+          <label style="flex:1;min-width:260px">Source<select id="placeMode"></select></label>
+          <label style="width:200px">This server full at (PCs)<input id="placeLimit" type="number" min="0" placeholder="0 = no limit"></label>
           <button id="placeSave">Save</button>
         </div>
         <p class="dim" id="placeNote" style="margin-bottom:0"></p>
@@ -457,14 +465,21 @@ loaders.admin = async () => {
   $("auditRows").innerHTML = a.audit.slice(0, 40).map((x) => `<tr><td class="dim" style="white-space:nowrap">${when(x.at)}</td><td>${esc(x.email || "–")}</td><td class="mono">${esc(x.action)}</td></tr>`).join("");
 };
 function renderPlacement(w) {
+  const on = w.servers.filter((x) => x.enabled);
+  const options = [["auto", `Auto: this server first, then ${[...on.map((x) => x.name), ...(w.boatReady ? ["boat.dev"] : [])].join(", ") || "nothing else yet"} when it is full`],
+    ["local", "This server only"], ...on.map((x) => [x.id, `${x.name} only`]), ...(w.boatReady ? [["boat", "boat.dev only"]] : [])];
+  $("placeMode").innerHTML = options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
   $("placeMode").value = w.mode; $("placeLimit").value = w.localLimit || "";
-  for (const o of $("placeMode").options) o.disabled = o.value !== "local" && !w.boatReady;
+  $("serverRows").innerHTML = w.servers.map((x) => `<tr><td>${esc(x.name)}<div class="dim mono" style="font-size:12px">${esc(x.url)}</div></td>
+    <td class="mono">${esc(x.apiKey)}</td><td>${x.pcs}</td><td><span class="pill ${x.enabled ? "running" : "stopped"}">${x.enabled ? "on" : "off"}</span></td>
+    <td><div class="row"><button class="small ghost" data-s="${x.id}" data-a="${x.enabled ? "off" : "on"}">${x.enabled ? "Turn off" : "Turn on"}</button>
+    <button class="small danger" data-s="${x.id}" data-a="remove">Remove</button></div></td></tr>`).join("") || `<tr><td colspan="5" class="dim">No other servers yet.</td></tr>`;
   $("boatKeyNote").textContent = w.boatReady
     ? `Connected (key ${w.boatKey}${w.boatKeyFrom === "server" ? ", from the server's settings" : ""}).`
     : "Not connected. PCs run only on Naav's servers.";
   $("boatKeyRemove").classList.toggle("hidden", w.boatKeyFrom !== "dashboard");
   $("placeNote").innerHTML = (w.boatReady ? "" : "Add a boat.dev API key above to use boat.dev. ")
-    + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on Naav's servers, ${w.pcs.boat} on boat.dev. AI bots PCs always run on Naav's servers.`;
+    + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on this server${w.servers.map((x) => `, ${x.pcs} on ${esc(x.name)}`).join("")}, ${w.pcs.boat} on boat.dev. AI bots PCs always run on this server.`;
 }
 async function saveBoatKey(key) {
   const b = $("boatKeySave"); b.disabled = true;
@@ -474,6 +489,22 @@ async function saveBoatKey(key) {
 }
 $("boatKeySave").onclick = () => { const v = $("boatKey").value.trim(); if (v) saveBoatKey(v); };
 $("boatKeyRemove").onclick = () => { if (confirm("Remove the boat.dev key? New PCs will run only on Naav's servers.")) saveBoatKey(""); };
+$("srvAdd").onclick = async () => {
+  const b = $("srvAdd"); b.disabled = true; $("srvNote").textContent = "Checking…";
+  try {
+    renderPlacement(await api("POST", "/v1/admin/servers", { name: $("srvName").value, url: $("srvUrl").value, apiKey: $("srvKey").value }));
+    for (const id of ["srvName", "srvUrl", "srvKey"]) $(id).value = "";
+    $("srvNote").textContent = "Added. Pick it under Where new PCs run, or leave Auto.";
+  } catch (e) { $("srvNote").textContent = e.message; }
+  finally { b.disabled = false; }
+};
+$("serverRows").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  try {
+    if (b.dataset.a === "remove") { if (!confirm("Remove this server from Naav?")) return; renderPlacement(await api("DELETE", `/v1/admin/servers/${b.dataset.s}`)); }
+    else renderPlacement(await api("POST", `/v1/admin/servers/${b.dataset.s}`, { enabled: b.dataset.a === "on" }));
+  } catch (err) { alert(err.message); }
+};
 $("placeSave").onclick = async () => {
   try { renderPlacement(await api("POST", "/v1/admin/placement", { mode: $("placeMode").value, localLimit: +$("placeLimit").value || 0 })); }
   catch (e) { alert(e.message); }

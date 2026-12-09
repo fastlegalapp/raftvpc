@@ -254,7 +254,7 @@ Two ways to send email; ZeptoMail is used when its token is set.
 
 - **ZeptoMail:** `NAAV_ZEPTOMAIL_TOKEN` (the "Send Mail token" from your Mail Agent,
   without the `Zoho-enczapikey` prefix) and `NAAV_MAIL_FROM`, for example
-  `Naav <no-reply@fastlegal.in>`, on a domain verified in ZeptoMail.
+  `Naav <no-reply@naavbot.com>`, on a domain verified in ZeptoMail.
   `NAAV_ZEPTOMAIL_URL` defaults to the India data centre
   (`https://api.zeptomail.in/v1.1/email`); use your account's host if it is elsewhere.
 - **SMTP:** `NAAV_SMTP_HOST`, `NAAV_SMTP_PORT`, `NAAV_SMTP_USER`, `NAAV_SMTP_PASSWORD`.
@@ -289,19 +289,19 @@ python3 -m naav admin you@example.com
 It asks for the password, or reads `NAAV_ADMIN_PASSWORD`. Use the same `NAAV_DB` as
 the running server. The admin page in the dashboard adds credit to any account.
 
-## Example: naav.fastlegal.in
+## Example: naavbot.com
 
 ```bash
-export NAAV_PUBLIC_URL=https://naav.fastlegal.in NAAV_TRUST_PROXY=1
+export NAAV_PUBLIC_URL=https://naavbot.com NAAV_TRUST_PROXY=1
 export NAAV_PAYMENTS=dodo NAAV_DODO_API_KEY=... NAAV_DODO_WEBHOOK_SECRET=whsec_... NAAV_DODO_PRODUCT_ID=pdt_...
-export NAAV_ZEPTOMAIL_TOKEN=... NAAV_MAIL_FROM='Naav <no-reply@fastlegal.in>'
+export NAAV_ZEPTOMAIL_TOKEN=... NAAV_MAIL_FROM='Naav <no-reply@naavbot.com>'
 export NAAV_WHATOMATE_URL=https://... NAAV_WHATOMATE_KEY=whm_... NAAV_WHATOMATE_TEMPLATE=naav_alert NAAV_ADMIN_WHATSAPP=+91...
-export NAAV_BOTS_DOMAIN=bots.naav.fastlegal.in   # optional: PCs with AI bots
-python3 -m naav admin admin@fastlegal.in  # once
+export NAAV_BOTS_DOMAIN=bots.naavbot.com   # optional: PCs with AI bots
+python3 -m naav admin admin@naavbot.com  # once
 python3 -m naav
 ```
 
-DNS: `naav.fastlegal.in` and, for AI bots, `*.bots.naav.fastlegal.in` point at the
+DNS: `naavbot.com` and, for AI bots, `*.bots.naavbot.com` point at the
 server. Keep keys in an environment file readable only by the service user, not in git.
 
 ## Settings

@@ -603,11 +603,11 @@ class Integrations(unittest.TestCase):
         from .mail import Mailer
 
         mailer = Mailer({"zeptomail_token": "abc", "zeptomail_url": "https://api.zeptomail.in/v1.1/email",
-                         "smtp_from": "Naav <no-reply@fastlegal.in>", "smtp_host": ""})  # fmt: skip
+                         "smtp_from": "Naav <no-reply@naavbot.com>", "smtp_host": ""})  # fmt: skip
         request = mailer.zeptomail_request("u@x.co", "Hi", "Body")
         self.assertEqual(request.get_header("Authorization"), "Zoho-enczapikey abc")
         body = json.loads(request.data)
-        self.assertEqual(body["from"], {"address": "no-reply@fastlegal.in", "name": "Naav"})
+        self.assertEqual(body["from"], {"address": "no-reply@naavbot.com", "name": "Naav"})
         self.assertEqual(body["to"], [{"email_address": {"address": "u@x.co"}}])
         self.assertEqual((body["subject"], body["textbody"]), ("Hi", "Body"))
 

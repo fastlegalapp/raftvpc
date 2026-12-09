@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS pcs (
     boat_id TEXT UNIQUE,                     -- bx_... id on the Boat-compatible API
     boat_name TEXT,
     next_proc INTEGER NOT NULL DEFAULT 1,
+    bots_host TEXT UNIQUE,                   -- <name>.<bots_domain> of a PC with AI bots
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -130,6 +131,7 @@ class Store:
             ("boat_id", "TEXT"),
             ("boat_name", "TEXT"),
             ("next_proc", "INTEGER NOT NULL DEFAULT 1"),
+            ("bots_host", "TEXT"),
         ]
     }
 
@@ -145,6 +147,7 @@ class Store:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         if {row[1] for row in db.execute("PRAGMA table_info(pcs)")}:
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pcs_boat_id ON pcs(boat_id)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pcs_bots_host ON pcs(bots_host)")
 
     def close_thread(self):
         """Request threads are short-lived: close their connection when they finish."""

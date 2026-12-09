@@ -12,6 +12,7 @@ browser / bot ──HTTPS──> Naav ──raft --json──SSH──> Incus ho
                           ├─ per-minute billing in USD, Stripe (or Razorpay) top-ups
                           ├─ browser desktop proxy (noVNC over a raft tunnel)
                           ├─ Boat-compatible API for OpenMausBot (/api/v1)
+                          ├─ PCs with AI bots (OpenMausBot server at <name>.<bots domain>)
                           └─ admin panel and audit log
 ```
 
@@ -26,6 +27,7 @@ Standard library Python only, like the Raft CLI.
 | PCs | create (CPU, RAM, lifetime, keep/throwaway disk), stop, start, extend, delete, live state |
 | Inside a PC | run commands, background jobs with logs and cancel, upload/download files, usage counters |
 | Desktop | one click opens the PC's graphical desktop (noVNC) through Naav's proxy, with an expiring private link |
+| AI bots | a PC that runs its own bot app (our OpenMausBot fork) in the browser, each bot with its own cloud computer |
 | OpenMausBot | bots get a full computer (desktop, mouse/keyboard, screenshots, terminal, files, browser) through a Boat-compatible API |
 | Billing | prepaid USD credit, charged per minute while running, welcome credit, Stripe Checkout (or Razorpay), out-of-credit stop with email |
 | Admin | stats, users (add credit, disable), all PCs (delete), audit log; the first account is admin |
@@ -68,6 +70,61 @@ naav.example.com {
 }
 ```
 
+## AI bots (PC with bots)
+
+A user can create a **PC with AI bots**: Naav creates a PC, runs the bot server
+from [our OpenMausBot fork](https://github.com/fastlegalapp/OpenMausBot) on it
+with Docker Compose, and serves it at its own address,
+`https://<random name>.<bots domain>`. The bots' own cloud computers are more
+Naav PCs on the same account (through the Boat-compatible API below, with a key
+Naav makes for that PC and deletes with it). Users sign in to their own AI
+provider (Claude, ChatGPT, Grok and others) inside the bot app; Naav does not
+pay for AI.
+
+"Open AI bots" in the dashboard asks the bot server for a one-time pairing code
+and opens `https://<name>.<bots domain>/pair#code=…`. The bot app signs that
+browser in; any other visitor of the address has to pair, so the address alone
+is not access.
+
+Setup:
+
+1. Wildcard DNS: `*.bots.example.com` → the Naav machine.
+2. HTTPS for every name, with Caddy's on-demand TLS (Naav answers Caddy's
+   `ask` only for names it serves):
+
+```
+{
+    on_demand_tls {
+        ask http://127.0.0.1:8080/v1/tls/allowed
+    }
+}
+naav.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+*.bots.example.com {
+    tls {
+        on_demand
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+3. Start Naav with `NAAV_BOTS_DOMAIN=bots.example.com` (and `NAAV_TRUST_PROXY=1`).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NAAV_BOTS_DOMAIN` | empty (feature off) | parent domain of the bot addresses |
+| `NAAV_BOTS_REPO` / `NAAV_BOTS_REF` | our fork / `main` | source of the bot server's Compose files |
+| `NAAV_BOTS_IMAGE` | `ghcr.io/milind-soni/openmausbot:latest` | base image of the bot server |
+
+The PC needs internet access for the first setup (image pull, engine install);
+it takes a few minutes, and the PC reads `creating` until the bot server
+answers. Under the hood the PC's Caddy treats only its gateway (where Naav's
+tunnel arrives) as the HTTPS proxy. The upstream image includes OpenMausBot's
+`enterprise/` folder, whose features need a licence to run in production and a
+partner agreement to host for others; build and point `NAAV_BOTS_IMAGE` at an
+image of the fork without `enterprise/` before offering this to customers.
+
 ## OpenMausBot
 
 [OpenMausBot](https://github.com/milind-soni/OpenMausBot) gives each bot a "cloud
@@ -76,14 +133,16 @@ computer becomes a Naav PC: the person can watch it, take over its desktop from 
 dashboard, and pays for it per minute like any PC.
 
 1. In the Naav dashboard open **OpenMausBot** and create a key.
-2. Start OpenMausBot with:
+2. With our fork (Naav is its default provider, set in `shared/naav.ts`), just
+   paste the key in **Settings → AI → Other services**. With upstream
+   OpenMausBot, start it with:
 
 ```bash
 OMB_BOAT_API=https://naav.example.com/api/v1
 BOX_TOKEN=nv_live_...
 ```
 
-   or paste the key in OpenMausBot under **Settings → AI → Other services**.
+   and paste the key in the same place.
 
 What Naav does for it:
 

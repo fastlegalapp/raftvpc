@@ -96,6 +96,9 @@ curl -s -X DELETE $NAAV/v1/pcs/pc_... -H "Authorization: Bearer $KEY"</pre>
     <h2 id="desktop">Desktop</h2>
     <p><span class="m POST">POST</span> /v1/pcs/{id}/desktop returns a private link to the PC's graphical desktop (noVNC). Anyone holding the link can use that one desktop, so treat it like a password; it stops working after 12 hours or when the PC stops. A "starting" page shows until the desktop is up. <span class="m DELETE">DELETE</span> closes it. Idle desktops close after 30 minutes.</p>
 
+    <h2 id="bots">AI bots</h2>
+    <p>Create a PC with <code>{"bots": true}</code> to get your own AI bot app on it (2 CPU, 4 GiB by default). It is set up in the background; the PC reads <code>creating</code> until it is ready. <span class="m POST">POST</span> /v1/pcs/{id}/bots returns a one-time sign-in link to the bot app at its own address. Each bot gets its own cloud computer from your account, billed like any PC. Sign in to your AI provider (Claude, ChatGPT and others) inside the bot app.</p>
+
     <h2 id="billing">Billing</h2>
     <p>Prepaid credit, charged by the minute for each running PC: CPU-hours plus GiB-hours. When credit runs out, running PCs are stopped (disks kept). New accounts get welcome credit.</p>
     <table>

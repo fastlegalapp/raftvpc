@@ -212,6 +212,13 @@ class Flow(Base):
         self.assertGreater(admin.request("GET", "/v1/admin/stats")["users"], 0)
         self.assertTrue(admin.request("GET", "/v1/admin/audit")["audit"])
 
+    def test_ai_bots_need_a_domain(self):
+        mo = self.user("mo@example.com")
+        self.assertFalse(mo.me()["botsAvailable"])
+        self.assertEqual(
+            self.code(lambda: mo.request("POST", "/v1/pcs", {"bots": True})), "bots_off"
+        )
+
     def test_desktop_proxy(self):
         ivy = self.user("ivy@example.com")
         pc = ivy.create_pc()
@@ -405,6 +412,73 @@ class BoatApi(Base):
         # Agent PCs are ordinary Naav PCs, sized for a desktop agent.
         mine = self.service.store.one("SELECT kind, cpu FROM pcs WHERE boat_id = ?", sandbox)
         self.assertEqual((mine["kind"], mine["cpu"]), ("agent", 2))
+
+
+class AiBots(Base):
+    overrides = {"bots_domain": "bots.test"}
+
+    def wait_running(self, client, pc_id):
+        for _ in range(100):
+            pc = client.get_pc(pc_id)
+            if pc["status"] == "running":
+                return pc
+            time.sleep(0.05)
+        self.fail(f"{pc_id} never started: {pc}")
+
+    def via_host(self, host, path="/"):
+        request = urllib.request.Request(self.url + path, headers={"Host": host})
+        with urllib.request.urlopen(request) as response:
+            return response.status, response.read()
+
+    def test_pc_with_ai_bots(self):
+        kim = self.user("kim@example.com")
+        self.assertTrue(kim.me()["botsAvailable"])
+        pc = kim.request("POST", "/v1/pcs", {"bots": True})
+        self.assertEqual(
+            (pc["status"], pc["cpu"], pc["memoryGiB"], pc["bots"]), ("creating", 2, 4, True)
+        )
+        pc = self.wait_running(kim, pc["id"])
+        host = pc["botsUrl"].removeprefix("https://")
+        self.assertTrue(host.endswith(".bots.test"))
+        # The bot server got its own key for cloud computers.
+        self.assertIn(
+            f"AI bots {pc['id']}", [k["name"] for k in kim.request("GET", "/v1/keys")["keys"]]
+        )
+        link = kim.request("POST", f"/v1/pcs/{pc['id']}/bots")["url"]
+        self.assertRegex(link, rf"^https://{re.escape(host)}/pair#code=[A-Z0-9-]+$")
+        # Its subdomain reaches the PC, with the Host header kept.
+        status, body = self.via_host(host, "/pair")
+        self.assertEqual(status, 200)
+        self.assertIn(host.encode(), body)
+        # Caddy may get a certificate only for hosts Naav serves.
+        allowed = urllib.request.urlopen(f"{self.url}/v1/tls/allowed?domain={host}")
+        self.assertEqual(allowed.status, 200)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(f"{self.url}/v1/tls/allowed?domain=evil.bots.test")
+        self.assertEqual(caught.exception.code, 404)
+        # Someone else's subdomain guess finds nothing; a stopped PC serves nothing.
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.via_host("nope.bots.test")
+        self.assertEqual(caught.exception.code, 404)
+        kim.stop(pc["id"])
+        self.assertFalse(self.service.bots_tunnels.active())
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.via_host(host)
+        self.assertEqual(caught.exception.code, 404)
+        self.assertEqual(
+            self.code(lambda: kim.request("POST", f"/v1/pcs/{pc['id']}/bots")), "not_running"
+        )
+        kim.delete_pc(pc["id"])
+        self.assertNotIn(
+            f"AI bots {pc['id']}", [k["name"] for k in kim.request("GET", "/v1/keys")["keys"]]
+        )
+
+    def test_plain_pc_has_no_bots(self):
+        lee = self.user("lee@example.com")
+        pc = lee.create_pc()
+        self.assertEqual(
+            self.code(lambda: lee.request("POST", f"/v1/pcs/{pc['id']}/bots")), "not_bots"
+        )
 
 
 class Verification(Base):

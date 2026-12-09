@@ -114,6 +114,17 @@ class RaftBackend:
     def download(self, handle, remote, local):
         self.must(["download", handle, remote, local], timeout=600)
 
+    def forward(self, handle, remote, port):
+        """Open a private tunnel from 127.0.0.1:port to a guest port; returns the process."""
+        return subprocess.Popen(
+            [*self.command, "forward", handle, "--remote", str(remote), "--local", str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "RAFT_NO_UPDATE_CHECK": "1"},
+            start_new_session=True,
+        )
+
     def desktop(self, handle, port):
         """Start the guest noVNC desktop and a tunnel to it on 127.0.0.1:port.
 
@@ -128,6 +139,10 @@ class RaftBackend:
             start_new_session=True,
         )
 
+
+MOCK_BOTS = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI bots</title></head>
+<body style="margin:0;font:15px system-ui;background:#101418;color:#e7eaf0;display:grid;place-items:center;height:100vh">
+<div><h2>AI bots</h2><p>Mock backend: a real PC serves the bot app here.</p><p>Host: %(host)s</p></div></body></html>"""
 
 MOCK_DESKTOP = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mock desktop</title>
 <style>body{margin:0;height:100vh;font:14px system-ui;background:linear-gradient(135deg,#1d3b53,#0e1a26);
@@ -194,6 +209,14 @@ class MockBackend:
                 return {**ok, "stdout": "captured\n"}
             echo = re.fullmatch(r"echo (\w+)", script.strip())
             return {**ok, "stdout": f"{echo.group(1)}\n" if echo else f"mock: {script}\n"}
+        if command[:2] == ["bash", "-c"] and "naav-bots-ready" in command[2]:
+            box["bots"] = True
+            return {**ok, "stdout": "naav-bots-ready\n"}
+        if command[:2] == ["bash", "-c"] and "openmausbot pair" in command[2]:
+            if not box.get("bots"):
+                return {"exitCode": 1, "stdout": "", "stderr": "no such service: omb"}
+            code = "-".join(secrets.token_hex(2).upper() for _ in range(3))
+            return {**ok, "stdout": f"Link https://example/pair#code={code}\n"}
         if command[:2] == ["naav-proc", "start"]:
             box.setdefault("procs", {})[command[2]] = command[3]
             return {**ok, "stdout": command[2] + "\n"}
@@ -239,6 +262,28 @@ class MockBackend:
         if (handle, remote) not in self.files:
             raise ApiError(404, "not_found", f"{remote} does not exist")
         Path(local).write_bytes(self.files[(handle, remote)])
+
+    def forward(self, handle, remote, port):
+        self.known(handle)
+
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/health":
+                    body = b'{"app":"openmausbot"}'
+                else:
+                    body = (MOCK_BOTS % {"host": self.headers.get("Host", "")}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", port), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return MockProcess(server)
 
     def desktop(self, handle, port):
         self.known(handle)

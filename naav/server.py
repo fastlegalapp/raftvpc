@@ -48,6 +48,8 @@ ROUTES = [
     ("POST", rf"/v1/pcs/{P}/(?P<action>stop|resume|extend)", "pc_lifecycle"),
     ("GET", rf"/v1/pcs/{P}/usage", "pc_usage"),
     ("POST", rf"/v1/pcs/{P}/desktop", "desktop_open"),
+    ("POST", rf"/v1/pcs/{P}/bots", "bots_open"),
+    ("GET", r"/v1/tls/allowed", "tls_allowed"),
     ("DELETE", rf"/v1/pcs/{P}/desktop", "desktop_close"),
     ("GET", rf"/v1/pcs/{P}/jobs", "jobs"),
     ("GET", rf"/v1/pcs/{P}/jobs/(?P<job>job_[0-9a-f]+)", "job_status"),
@@ -67,7 +69,7 @@ ROUTES = [
     ("GET", r"/v1/admin/audit", "admin_audit"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), name) for m, p, name in ROUTES]
-PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook"}
+PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook", "tls_allowed"}
 CREATED = {"signup", "key_create", "pc_create", "order_create"}
 PAGES = {"/": "landing.html", "/app": "app.html", "/docs": "docs.html"}
 STATIC = re.compile(r"^/static/([a-z0-9-]+\.(css|js))$")
@@ -136,6 +138,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         url = urlparse(self.path)
+        domain = self.service.config["bots_domain"]
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        if domain and host.endswith("." + domain):
+            return self.proxy_bots(host)
         if method == "GET" and url.path in PAGES:
             body = (HERE / "web" / PAGES[url.path]).read_bytes()
             return self.respond(200, body, "text/html; charset=utf-8")
@@ -207,34 +213,46 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(status, result, "application/octet-stream")
         return self.send_json(status, result)
 
-    def proxy_desktop(self, token, path, query):
-        state, detail = self.service.desktops.resolve(token)
-        if state is None:
-            body = b"<p>This desktop link expired. Open the desktop again to get a new one.</p>"
-            return self.respond(403, body, "text/html; charset=utf-8")
-        if state == "starting":
-            if self.headers.get("Upgrade", "").lower() == "websocket":
-                return self.respond(503, b"desktop is starting", "text/plain")
+    def proxy_bots(self, host):
+        """A PC's AI bots at https://<name>.<bots domain>: everything goes to the PC.
+
+        The bot app does its own sign-in (pairing), so headers and cookies pass
+        through unchanged; it trusts the PC's gateway, where this tunnel arrives,
+        to vouch for HTTPS.
+        """
+        row = self.service.bots_target(host)
+        if not row:
+            body = b"<p>No running AI bots here. Start the PC from your Naav dashboard.</p>"
+            return self.respond(404, body, "text/html; charset=utf-8")
+        tunnels = self.service.bots_tunnels
+        try:
+            tunnels.ensure(row["id"], row["handle"])
+        except ApiError as error:
+            return self.respond(error.status, error.message.encode(), "text/plain")
+        if not tunnels.wait(row["id"], 20):
+            tunnels.close(row["id"])
             return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8")
-        if state == "failed":
-            body = f"<p>The desktop could not start: {html.escape(detail)}</p>".encode()
-            return self.respond(502, body, "text/html; charset=utf-8")
-        port = detail
+        port = tunnels.sessions[row["id"]]["port"]
+        self.relay(port, keep_headers=True)
+
+    def relay(self, port, keep_headers=False):
+        """Send this request to 127.0.0.1:port and pipe the two connections together."""
         try:
             upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
         except OSError:
-            return self.respond(502, b"desktop is not reachable", "text/plain")
+            return self.respond(502, b"not reachable", "text/plain")
         upstream.settimeout(None)
-        lines = [f"{self.command} {path}{'?' + query if query else ''} HTTP/1.1"]
+        lines = [f"{self.command} {self.path} HTTP/1.1"]
         upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
         for name, value in self.headers.items():
             lowered = name.lower()
-            if lowered in ("cookie", "authorization", "x-forwarded-for"):
-                continue  # Naav credentials never reach the guest
-            if lowered == "host":
-                value = f"127.0.0.1:{port}"
-            if lowered == "origin":
-                value = f"http://127.0.0.1:{port}"
+            if not keep_headers:
+                if lowered in ("cookie", "authorization", "x-forwarded-for"):
+                    continue  # Naav credentials never reach the guest
+                if lowered == "host":
+                    value = f"127.0.0.1:{port}"
+                if lowered == "origin":
+                    value = f"http://127.0.0.1:{port}"
             if lowered == "connection" and not upgrade:
                 continue
             lines.append(f"{name}: {value}")
@@ -248,6 +266,22 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         pipe(self.connection, upstream)
         upstream.close()
+
+    def proxy_desktop(self, token, path, query):
+        state, detail = self.service.desktops.resolve(token)
+        if state is None:
+            body = b"<p>This desktop link expired. Open the desktop again to get a new one.</p>"
+            return self.respond(403, body, "text/html; charset=utf-8")
+        if state == "starting":
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                return self.respond(503, b"desktop is starting", "text/plain")
+            return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8")
+        if state == "failed":
+            body = f"<p>The desktop could not start: {html.escape(detail)}</p>".encode()
+            return self.respond(502, body, "text/html; charset=utf-8")
+        port = detail
+        self.path = f"{path}{'?' + query if query else ''}"
+        self.relay(port)
 
     def do_GET(self):
         self.dispatch("GET")
@@ -337,6 +371,18 @@ class Handler(BaseHTTPRequestHandler):
     def r_desktop_open(self, user, query, pc):
         return self.service.open_desktop(user, pc)
 
+    def r_bots_open(self, user, query, pc):
+        return self.service.open_bots(user, pc)
+
+    def r_tls_allowed(self, user, query):
+        """For Caddy's on-demand TLS `ask`: 200 only for a host Naav serves."""
+        domain = (query.get("domain") or [""])[0].lower()
+        if self.service.store.one(
+            "SELECT 1 AS ok FROM pcs WHERE bots_host = ? AND status != 'deleted'", domain
+        ):
+            return {"ok": True}
+        raise ApiError(404, "unknown_host", "not a Naav host")
+
     def r_desktop_close(self, user, query, pc):
         return self.service.close_desktop(user, pc)
 
@@ -412,7 +458,11 @@ def background(service):
     last_reconcile = 0.0
     while True:
         time.sleep(service.config["meter_seconds"])
-        for name, task in (("meter", service.meter), ("desktops", service.desktops.reap)):
+        for name, task in (
+            ("meter", service.meter),
+            ("desktops", service.desktops.reap),
+            ("bots", service.bots_tunnels.reap),
+        ):
             try:
                 task()
             except Exception as error:  # noqa: BLE001

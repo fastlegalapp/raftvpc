@@ -15,6 +15,8 @@ Bootstrapping is idempotent and runs after every create and resume, because
 """
 
 import json
+import re
+import shlex
 
 from .errors import ApiError
 
@@ -124,6 +126,58 @@ echo naav-ready
 """
 
 
+BOTS_DIR = "/opt/naav-bots"
+BOTS_PORT = 8080  # the bot server's web edge (Caddy) on the guest's network
+
+
+def hub_script(*, repo, ref, image, host, boat_api, token):
+    """Set up the AI bot server inside a PC: its own Docker Compose stack.
+
+    The stack's edge (Caddy) listens on BOTS_PORT and treats only the PC's gateway,
+    where Naav's tunnel arrives, as the HTTPS proxy for `host`. The bot server
+    itself trusts only its own loopback, so every browser has to pair first.
+    """
+    q = shlex.quote
+    return f"""set -eu
+export DEBIAN_FRONTEND=noninteractive
+if ! docker compose version >/dev/null 2>&1; then
+  apt-get update -qq >/dev/null
+  apt-get install -y -qq --no-install-recommends docker-compose >/dev/null
+fi
+systemctl enable --now docker >/dev/null
+if [ ! -d {BOTS_DIR}/.git ]; then
+  git clone -q --depth 1 --branch {q(ref)} {q(repo)} {BOTS_DIR}
+fi
+cd {BOTS_DIR}
+gateway=$(ip -4 route show default | awk '{{print $3; exit}}')
+umask 077
+cat > .env <<NAAV_ENV_EOF
+OMB_BASE_IMAGE={image}
+OMB_BIND_ADDRESS=0.0.0.0
+OMB_HTTP_PORT={BOTS_PORT}
+OMB_PUBLIC_URL=https://{host}
+OMB_HTTPS_HOST={host}
+OMB_TRUSTED_PROXY_CIDRS=$gateway/32
+OMB_SERVER_NAME=Naav
+NAAV_ENV_EOF
+cat > compose.naav.yaml <<'NAAV_COMPOSE_EOF'
+services:
+  omb:
+    environment:
+      OMB_BOAT_API: {json.dumps(boat_api)}
+      BOX_TOKEN: {json.dumps(token)}
+NAAV_COMPOSE_EOF
+docker compose -f compose.yaml -f compose.naav.yaml up -d --build --quiet-pull >/dev/null 2>&1 \
+  || docker compose -f compose.yaml -f compose.naav.yaml up -d --build
+for _ in $(seq 300); do
+  curl -sf http://127.0.0.1:{BOTS_PORT}/api/health 2>/dev/null | grep -q openmausbot && echo naav-bots-ready && exit 0
+  sleep 2
+done
+docker compose logs --tail 40 >&2
+exit 1
+"""
+
+
 class Guest:
     """Command operations on one PC, through the backend's `raft exec`."""
 
@@ -152,6 +206,22 @@ class Guest:
             raise ApiError(
                 502, "start_failed", (result["stderr"] or "could not start").strip()[-300:]
             )
+
+    def set_up_bots(self, handle, **settings):
+        result = self.backend.exec(handle, ["bash", "-c", hub_script(**settings)], timeout=1800)
+        if result["exitCode"] != 0 or "naav-bots-ready" not in result["stdout"]:
+            detail = (result["stderr"] or result["stdout"]).strip()[-400:]
+            raise ApiError(502, "bots_setup_failed", f"AI bots setup failed: {detail}")
+
+    def pairing_code(self, handle):
+        """A one-time code that signs one browser in to the PC's bot server."""
+        command = f"cd {BOTS_DIR} && docker compose exec -T omb openmausbot pair --label Naav"
+        result = self.backend.exec(handle, ["bash", "-c", command], timeout=120)
+        found = re.search(r"code=([A-Z0-9-]{6,40})", result["stdout"])
+        if result["exitCode"] != 0 or not found:
+            detail = (result["stderr"] or result["stdout"]).strip()[-300:]
+            raise ApiError(502, "bots_unavailable", f"the AI bots are not answering yet: {detail}")
+        return found.group(1)
 
     def status(self, handle, process_id, tail_bytes):
         result = self.backend.exec(

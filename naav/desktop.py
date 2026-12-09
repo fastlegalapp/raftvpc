@@ -19,9 +19,10 @@ TOKEN_TTL = 12 * 3600
 
 
 class Desktops:
-    def __init__(self, backend, config):
+    def __init__(self, backend, config, start=None):
         self.backend = backend
         self.config = config
+        self.start = start or backend.desktop  # (handle, local port) -> process
         self.sessions = {}  # pc_id -> {"process", "port", "used", "error"}
         self.tokens = {}  # token -> (pc_id, expires)
         self.lock = threading.Lock()
@@ -48,7 +49,7 @@ class Desktops:
                 session["used"] = time.monotonic()
                 return session
             port = self.free_port()
-            process = self.backend.desktop(handle, port)
+            process = self.start(handle, port)
             session = {"process": process, "port": port, "used": time.monotonic(), "error": None}
             self.sessions[pc_id] = session
             return session

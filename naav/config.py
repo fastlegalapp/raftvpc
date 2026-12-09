@@ -74,6 +74,14 @@ def load():
         "smtp_user": os.environ.get("NAAV_SMTP_USER", ""),
         "smtp_password": os.environ.get("NAAV_SMTP_PASSWORD", ""),
         "smtp_from": os.environ.get("NAAV_SMTP_FROM", "Naav <no-reply@localhost>"),
+        # AI bots: a PC can run its own bot server, reached at https://<name>.<bots_domain>.
+        # Needs wildcard DNS for the domain pointing at Naav's HTTPS proxy.
+        "bots_domain": os.environ.get("NAAV_BOTS_DOMAIN", "").strip(".").lower(),
+        "bots_repo": os.environ.get(
+            "NAAV_BOTS_REPO", "https://github.com/fastlegalapp/OpenMausBot.git"
+        ),
+        "bots_ref": os.environ.get("NAAV_BOTS_REF", "main"),
+        "bots_image": os.environ.get("NAAV_BOTS_IMAGE", "ghcr.io/milind-soni/openmausbot:latest"),
         # Desktop
         "desktop_idle": env_int("NAAV_DESKTOP_IDLE", 1800),
         "desktop_ports": (

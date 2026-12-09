@@ -15,7 +15,7 @@ from pathlib import Path
 from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
-from .guest import Guest
+from .guest import BOTS_PORT, Guest
 
 PBKDF2_ROUNDS = 310_000
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -84,6 +84,10 @@ class Service:
         self.login_limiter = RateLimiter(config["login_per_minute"])
         self.create_lock = threading.Lock()
         self.guest = Guest(backend)
+        # Tunnels to each AI bots PC's web edge, opened on first use.
+        self.bots_tunnels = Desktops(
+            backend, config, start=lambda handle, port: backend.forward(handle, BOTS_PORT, port)
+        )
         self.provisioning = set()  # pc ids with a setup thread running
 
     def fmt(self, micro):
@@ -280,6 +284,7 @@ class Service:
             "verificationRequired": self.config["require_verify"],
             "billing": self.config["billing"],
             "symbol": symbol(self.config["currency"]),
+            "botsAvailable": bool(self.config["bots_domain"]),
         }
 
     def limits(self, user):
@@ -377,6 +382,7 @@ class Service:
             self.charge(pc, min(now(), pc["expires_at"] or now()))
         if status != "running":
             self.desktops.close(pc["id"])
+            self.bots_tunnels.close(pc["id"])
         self.store.run(
             "UPDATE pcs SET status = ?, metered_at = NULL, updated_at = ? WHERE id = ?",
             status,
@@ -557,6 +563,8 @@ class Service:
             "costText": self.fmt(row["cost"]),
             "desktop": row["id"] in self.desktops.active(),
             "agent": row["kind"] == "agent",
+            "bots": row["kind"] == "bots",
+            "botsUrl": f"https://{row['bots_host']}" if row["bots_host"] else None,
             "sandboxId": row["boat_id"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
@@ -576,7 +584,10 @@ class Service:
         if self.config["require_verify"] and not user["verified"]:
             raise ApiError(403, "verify_email", "confirm your email first; check your inbox")
         limits = self.limits(user)
-        agent = bool(body.get("agent", False))
+        bots = bool(body.get("bots", False))
+        if bots and not self.config["bots_domain"]:
+            raise ApiError(503, "bots_off", "AI bots are not set up on this server yet")
+        agent = bool(body.get("agent", False)) or bots
         cpu = self.bounded(
             body, "cpu", min(2, limits["maxCpu"]) if agent else 1, 1, limits["maxCpu"]
         )
@@ -589,13 +600,20 @@ class Service:
         )
         ttl = self.bounded(body, "ttl", 3600, 60, limits["maxTtl"])
         disposable = bool(body.get("disposable", False))
-        fallback = "agent-pc" if agent else "my-pc"
+        fallback = "ai-bots" if bots else "agent-pc" if agent else "my-pc"
         name = re.sub(r"[^\w .-]", "", str(body.get("name") or fallback))[:48] or fallback
         self.require_funds(user, cpu, memory)
         pc_id = new_id("pc")
         boat_id = (
-            "bx_" + "".join(secrets.choice(BOAT_ALPHABET) for _ in range(8)) if agent else None
+            "bx_" + "".join(secrets.choice(BOAT_ALPHABET) for _ in range(8))
+            if agent and not bots
+            else None
         )
+        bots_host = None
+        if bots:
+            slug = "".join(secrets.choice(BOAT_ALPHABET) for _ in range(10))
+            bots_host = f"{slug}.{self.config['bots_domain']}"
+        kind = "bots" if bots else "agent" if agent else "pc"
         # The count and the insert must not interleave, or two requests pass one slot.
         with self.create_lock:
             active = self.store.one(
@@ -608,12 +626,12 @@ class Service:
                 )
             self.store.run(
                 "INSERT INTO pcs (id, user_id, name, status, cpu, memory_gib, ttl, disposable, vm, "
-                "kind, boat_id, boat_name, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "kind, boat_id, boat_name, bots_host, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 pc_id, user["id"], name, cpu, memory, ttl, int(disposable),
-                int(self.config["vm"]), "agent" if agent else "pc", boat_id, boat_name, now(), now(),
+                int(self.config["vm"]), kind, boat_id, boat_name, bots_host, now(), now(),
             )  # fmt: skip
-        self.store.audit(user["id"], "pc.create", {"pc": pc_id, "agent": agent})
+        self.store.audit(user["id"], "pc.create", {"pc": pc_id, "kind": kind})
         if agent:
             self.in_background(
                 pc_id, lambda: self.provision(user, pc_id, cpu, memory, ttl, disposable, name)
@@ -656,6 +674,47 @@ class Service:
                     raise
                 time.sleep(5)
 
+    def bots_key_name(self, pc_id):
+        return f"AI bots {pc_id}"
+
+    def set_up_bots(self, user, row, handle):
+        """Start the PC's bot server. Its bots get their own cloud computers from this
+        Naav account, through the Boat-compatible API and a key made for this PC."""
+        self.store.run(
+            "DELETE FROM api_keys WHERE user_id = ? AND name = ?",
+            user["id"], self.bots_key_name(row["id"]),
+        )  # fmt: skip
+        token = self.issue_key(user["id"], self.bots_key_name(row["id"]), "api")
+        config = self.config
+        self.guest.set_up_bots(
+            handle,
+            repo=config["bots_repo"],
+            ref=config["bots_ref"],
+            image=config["bots_image"],
+            host=row["bots_host"],
+            boat_api=config["public_url"] + "/api/v1",
+            token=token,
+        )
+
+    def open_bots(self, user, pc_id):
+        """A one-time link that signs this browser in to the PC's AI bots."""
+        row = self.pc(user, pc_id)
+        if row["kind"] != "bots":
+            raise ApiError(409, "not_bots", "this PC has no AI bots")
+        self.running(row)
+        code = self.guarded(row, lambda: self.guest.pairing_code(row["handle"]))
+        self.store.audit(user["id"], "pc.bots_open", {"pc": pc_id})
+        return {"url": f"https://{row['bots_host']}/pair#code={code}"}
+
+    def bots_target(self, host):
+        """The running PC that serves AI bots at this host name, if any."""
+        if not host or not self.config["bots_domain"]:
+            return None
+        return self.store.one(
+            "SELECT * FROM pcs WHERE bots_host = ? AND kind = 'bots' AND status = 'running'",
+            host.lower(),
+        )
+
     def provision(self, user, pc_id, cpu, memory, ttl, disposable, name):
         try:
             handle = self.backend.create(
@@ -678,9 +737,11 @@ class Service:
             # Deleted while Raft was creating it: remove the new box as well.
             self.destroy(row, user["id"])
             return
-        if row["kind"] == "agent":
+        if row["kind"] in ("agent", "bots"):
             try:
                 self.set_up_agent(pc_id, handle)
+                if row["kind"] == "bots":
+                    self.set_up_bots(user, row, handle)
             except ApiError as error:
                 self.fail(pc_id, error.message)
                 raise
@@ -803,7 +864,7 @@ class Service:
                 self.require_funds(user, row["cpu"], row["memory_gib"])
             else:
                 self.charge(row, min(now(), row["expires_at"] or now()))
-            if action == "resume" and row["kind"] == "agent":
+            if action == "resume" and row["kind"] in ("agent", "bots"):
                 self.resume_agent(row, ttl)
                 self.store.audit(user["id"], "pc.resume", {"pc": pc_id})
                 return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", row["id"]))
@@ -859,6 +920,11 @@ class Service:
                 if error.code != "pc_gone":
                     raise
         self.settle(row, "deleted")
+        if row["kind"] == "bots":
+            self.store.run(
+                "DELETE FROM api_keys WHERE user_id = ? AND name = ?",
+                row["user_id"], self.bots_key_name(row["id"]),
+            )  # fmt: skip
         self.store.audit(actor, "pc.delete", {"pc": row["id"]})
         return {"deleted": row["id"]}
 

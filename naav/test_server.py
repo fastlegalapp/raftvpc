@@ -40,6 +40,7 @@ class Base(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
+        cls.service.store.close_thread()
         cls.tmp.cleanup()
 
     def user(self, email):

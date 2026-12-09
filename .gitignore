@@ -4,3 +4,5 @@ dist/
 .ruff_cache/
 
 website/.e2e/
+
+naav/*.db*

@@ -1,0 +1,22 @@
+[Unit]
+Description=Naav cloud Linux PC service (on Raft)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# A dedicated user whose ~/.config/raft and SSH key reach the Raft hosts.
+User=naav
+WorkingDirectory=/opt/raft
+Environment=NAAV_HOST=127.0.0.1
+Environment=NAAV_PORT=8080
+Environment=NAAV_DB=/var/lib/naav/naav.db
+Environment=NAAV_VM=1
+ExecStart=/usr/bin/python3 /opt/raft/naav/server.py
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/naav /home/naav/.config/raft /home/naav/.local/state
+
+[Install]
+WantedBy=multi-user.target

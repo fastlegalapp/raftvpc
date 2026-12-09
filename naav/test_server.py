@@ -16,7 +16,7 @@ import unittest
 import urllib.request
 
 from . import config as settings
-from . import payments, server
+from . import payments, plans, server
 from .client import Naav, NaavError
 from .config import MICRO
 
@@ -634,3 +634,128 @@ class AdminCommand(Base):
         self.user("pat@example.com")
         self.service.ensure_admin("pat@example.com", "another-password")
         self.assertTrue(self.login("pat@example.com", "another-password").me()["admin"])
+
+
+class Plans(Base):
+    def test_plan_arithmetic(self):
+        self.assertEqual(
+            [plans.per_day(p["price"]) for p in plans.PLANS.values()], [0.5, 1.63, 3.3]
+        )
+        self.assertEqual(
+            [round(p["hours"] / 30, 1) for p in plans.PLANS.values()], [3.3, 10.0, 26.7]
+        )
+        self.assertEqual(
+            (plans.weight(1, 2), plans.weight(2, 4), plans.weight(4, 8), plans.weight(2, 8)),
+            (0.5, 1, 2, 2),
+        )
+        self.assertEqual(plans.next_reset(1796826412), 1798761600)  # 2026-12-09 -> 2027-01-01 UTC
+        self.assertEqual(plans.month(1798761600), "2027-01")
+
+    def run_for(self, pc_id, seconds):
+        row = self.service.store.one("SELECT * FROM pcs WHERE id = ?", pc_id)
+        self.service.store.run(
+            "UPDATE pcs SET metered_at = ? WHERE id = ?", row["metered_at"] - seconds, pc_id
+        )
+        self.service.meter()
+
+    def test_plan_hours_then_extra_then_wallet(self):
+        gita = self.user("gita@example.com")
+        catalog = gita.billing()["plans"]
+        self.assertEqual(
+            [(p["id"], p["priceText"], p["perDayText"], p["hours"]) for p in catalog],
+            [
+                ("starter", "$15", "$0.50", 100),
+                ("pro", "$49", "$1.63", 300),
+                ("max", "$99", "$3.30", 800),
+            ],
+        )
+        gita.request("POST", "/v1/billing/plan", {"plan": "pro"})  # fake payments: starts at once
+        me = gita.me()
+        self.assertEqual((me["plan"]["id"], me["plan"]["hoursLeft"]), ("pro", 300))
+        self.assertEqual(
+            (me["limits"]["maxCpu"], me["limits"]["maxMemoryGiB"], me["limits"]["maxPcs"]),
+            (4, 8, 6),
+        )
+        self.assertEqual(
+            self.code(lambda: gita.request("POST", "/v1/billing/plan", {"plan": "max"})), "has_plan"
+        )
+        pc = gita.create_pc(cpu=4, memory_gib=8, ttl=86400)  # counts two computer-hours an hour
+        self.run_for(pc["id"], 3 * 3600)
+        billing = gita.billing()
+        self.assertAlmostEqual(billing["plan"]["usedHours"], 6, places=2)
+        self.assertEqual(billing["balance"], 1)  # the plan paid, not the wallet
+        # Past the allowance, each computer-hour costs the extra-hour price from the wallet.
+        self.service.store.run(
+            "UPDATE plan_usage SET used = ? WHERE user_id = ?", 299 * plans.MICRO, me["id"]
+        )
+        self.run_for(pc["id"], 3600)  # 2 computer-hours: 1 from the plan, 1 extra at $0.05
+        billing = gita.billing()
+        self.assertEqual(billing["plan"]["hoursLeft"], 0)
+        self.assertAlmostEqual(billing["balance"], 0.95, places=3)
+        self.assertAlmostEqual(billing["burnPerHour"], 0.10)  # 2 computer-hours at $0.05
+        # With hours left, an empty wallet does not stop the PC; without, it does.
+        self.service.store.run("UPDATE users SET balance = 0 WHERE id = ?", me["id"])
+        self.service.store.run("UPDATE plan_usage SET used = 0 WHERE user_id = ?", me["id"])
+        self.service.meter()
+        self.assertEqual(gita.list_pcs()[0]["status"], "running")
+        self.service.store.run(
+            "UPDATE plan_usage SET used = ? WHERE user_id = ?", 300 * plans.MICRO, me["id"]
+        )
+        self.service.meter()
+        self.assertEqual(gita.list_pcs()[0]["status"], "stopped")
+
+    def test_admin_grants_and_ends_a_plan(self):
+        root = self.login("root@example.com")
+        hari = self.user("hari@example.com")
+        hid = hari.me()["id"]
+        row = root.request("POST", f"/v1/admin/users/{hid}", {"plan": "max", "planDays": 10})
+        self.assertEqual(row["plan"], "max")
+        self.assertEqual(hari.me()["plan"]["name"], "Max")
+        self.assertFalse(hari.me()["plan"]["renews"])
+        self.assertEqual(
+            self.code(lambda: root.request("POST", f"/v1/admin/users/{hid}", {"plan": "gold"})),
+            "bad_request",
+        )
+        root.request("POST", f"/v1/admin/users/{hid}", {"plan": ""})
+        self.assertIsNone(hari.me()["plan"])
+
+    def test_dodo_subscription_events(self):
+        secret = base64.b64encode(b"k" * 24).decode()
+        dodo = payments.Dodo(
+            "key",
+            "whsec_" + secret,
+            "pdt_1",
+            "test",
+            {"starter": "pdt_s", "pro": "pdt_p", "max": ""},
+        )
+        self.assertEqual(dodo.plans(), ["starter", "pro"])
+        sent = []
+        dodo.call = lambda method, path, body=None: (
+            sent.append((method, path, body)) or {"checkout_url": "https://pay/x"}
+        )
+        started = dodo.create_subscription(
+            "pro", {"email": "a@b.co", "user_id": "usr_1", "return_url": "https://n/app"}
+        )
+        self.assertEqual(started, {"checkoutUrl": "https://pay/x"})
+        body = sent[0][2]
+        self.assertEqual(body["product_cart"], [{"product_id": "pdt_p", "quantity": 1}])
+        self.assertEqual(body["metadata"], {"naav_user": "usr_1", "naav_plan": "pro"})
+        with self.assertRaises(payments.ApiError):
+            dodo.create_subscription("max", {"email": "a@b.co", "user_id": "u", "return_url": "x"})
+        sub = {"subscription_id": "sub_1", "product_id": "pdt_s", "status": "active",
+               "next_billing_date": "2027-01-09T10:00:00Z", "metadata": {"naav_user": "usr_1", "naav_plan": "max"}}  # fmt: skip
+        state = dodo.plan_state(sub)
+        self.assertEqual(state["plan"], "starter")  # the product bought decides, not metadata
+        self.assertEqual(state["until"], 1799488800 + dodo.GRACE)
+        self.assertEqual(dodo.plan_state({**sub, "status": "expired"})["until"], 0)
+        self.assertEqual(dodo.plan_state({**sub, "status": "cancelled"})["until"], 1799488800)
+        self.assertIsNone(dodo.plan_state({**sub, "product_id": "pdt_other"}))
+        raw = json.dumps({"type": "subscription.renewed", "data": sub}).encode()
+        stamp = str(int(time.time()))
+        digest = hmac.new(b"k" * 24, f"m.{stamp}.".encode() + raw, hashlib.sha256).digest()
+        headers = {
+            "webhook-id": "m",
+            "webhook-timestamp": stamp,
+            "webhook-signature": "v1," + base64.b64encode(digest).decode(),
+        }
+        self.assertEqual(dodo.webhook(raw, headers), [state])

@@ -60,6 +60,8 @@ ROUTES = [
     ("GET", r"/v1/billing", "billing"),
     ("POST", r"/v1/billing/orders", "order_create"),
     ("POST", r"/v1/billing/verify", "payment_verify"),
+    ("POST", r"/v1/billing/plan", "plan_subscribe"),
+    ("POST", r"/v1/billing/plan/confirm", "plan_confirm"),
     ("POST", r"/v1/billing/webhook", "webhook"),
     ("GET", r"/v1/admin/stats", "admin_stats"),
     ("GET", r"/v1/admin/users", "admin_users"),
@@ -413,6 +415,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def r_payment_verify(self, user, query):
         return self.service.verify_payment(user, self.json_body())
+
+    def r_plan_subscribe(self, user, query):
+        return self.service.subscribe(user, self.json_body())
+
+    def r_plan_confirm(self, user, query):
+        return self.service.confirm_plan(user, self.json_body())
 
     def r_webhook(self, user, query):
         raw = self.read_body(1024 * 1024)

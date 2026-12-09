@@ -60,6 +60,8 @@ def load():
         "price_gib_hour": round(env_float("NAAV_PRICE_GIB_HOUR", 0.01) * MICRO),
         "signup_credit": round(env_float("NAAV_SIGNUP_CREDIT", 1) * MICRO),
         "min_topup": round(env_float("NAAV_MIN_TOPUP", 5) * MICRO),
+        # Monthly plans (naav/plans.py): price of a computer-hour past the allowance.
+        "extra_hour": round(env_float("NAAV_EXTRA_HOUR", 0.05) * MICRO),
         "meter_seconds": env_int("NAAV_METER_SECONDS", 60),
         "reconcile_seconds": env_int("NAAV_RECONCILE_SECONDS", 300),
         # Payments: stripe, razorpay, fake (development: every order is paid at once) or none
@@ -68,6 +70,11 @@ def load():
         "dodo_webhook_secret": os.environ.get("NAAV_DODO_WEBHOOK_SECRET", ""),
         "dodo_product_id": os.environ.get("NAAV_DODO_PRODUCT_ID", ""),
         "dodo_mode": os.environ.get("NAAV_DODO_MODE", "live"),
+        # Subscription products for the monthly plans, one per plan.
+        "dodo_plans": {
+            plan: os.environ.get(f"NAAV_DODO_PLAN_{plan.upper()}", "")
+            for plan in ("starter", "pro", "max")
+        },
         "stripe_secret_key": os.environ.get("NAAV_STRIPE_SECRET_KEY", ""),
         "stripe_webhook_secret": os.environ.get("NAAV_STRIPE_WEBHOOK_SECRET", ""),
         "razorpay_key_id": os.environ.get("NAAV_RAZORPAY_KEY_ID", ""),

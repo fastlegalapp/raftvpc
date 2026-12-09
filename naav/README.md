@@ -201,6 +201,38 @@ In the Dodo dashboard:
 Credit is added only when Dodo reports the payment as `succeeded` for at least the
 amount asked, and only for the order it was made for.
 
+### Monthly plans
+
+| Plan | Price | Computer-hours a month | PCs | Biggest PC |
+| --- | --- | --- | --- | --- |
+| Starter | $15 (about $0.50 a day) | 100 (about 3.3 a day) | 3 | 2 CPU / 4 GiB |
+| Pro | $49 (about $1.63 a day) | 300 (about 10 a day) | 6 | 4 CPU / 8 GiB |
+| Max | $99 (about $3.30 a day) | 800 (about 26.7 a day) | 12 | 8 CPU / 16 GiB |
+
+A computer-hour is one hour of a 2 CPU / 4 GiB PC: 1 CPU / 2 GiB counts half, 4 CPU / 8 GiB
+counts two (`weight` in `naav/plans.py`). Allowances reset on the 1st of each month (UTC).
+Past the allowance each computer-hour costs `NAAV_EXTRA_HOUR` ($0.05) from the credit
+balance. People without a plan pay as they go from credit, as before.
+
+Plans are sold as Dodo subscriptions. In Dodo create three **subscription** products, monthly,
+in USD, at $15, $49 and $99, and set:
+
+```bash
+NAAV_DODO_PLAN_STARTER=pdt_...
+NAAV_DODO_PLAN_PRO=pdt_...
+NAAV_DODO_PLAN_MAX=pdt_...
+```
+
+and add the `subscription.active`, `subscription.renewed`, `subscription.cancelled`,
+`subscription.expired`, `subscription.failed` and `subscription.on_hold` events to the
+webhook. The plan comes from the product bought; a renewal extends it to the next billing
+date (plus 3 days' grace), and an expired or failed subscription ends it. A plan without
+its product id shows as not on sale. The admin page can also give a plan for some days
+("Set plan"), without payment. To change plans, the subscription is cancelled first.
+
+Plans promise no storage: Naav does not limit each user's disk, which comes from Raft's
+shared pool.
+
 ### Razorpay (India)
 
 ```bash
@@ -294,6 +326,8 @@ server. Keep keys in an environment file readable only by the service user, not 
 | `NAAV_CURRENCY` | `USD` | currency |
 | `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `0.03` / `0.01` | price per running hour |
 | `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `1` / `5` | welcome credit, smallest top-up |
+| `NAAV_EXTRA_HOUR` | `0.05` | price of a computer-hour past a plan's allowance |
+| `NAAV_DODO_PLAN_STARTER` / `_PRO` / `_MAX` | – | Dodo subscription products for the monthly plans |
 | `NAAV_PAYMENTS` | `none` (`fake` with mock) | `stripe`, `razorpay`, `dodo`, `fake` or `none` |
 | `NAAV_METER_SECONDS` / `NAAV_RECONCILE_SECONDS` | `60` / `300` | billing tick, sync with `raft list` |
 | `NAAV_DESKTOP_IDLE` | `1800` | close idle desktops after this many seconds |

@@ -42,3 +42,15 @@ th { color: var(--dim); font-weight: 500; font-size: 12.5px; text-transform: upp
 .stat span { color: var(--dim); font-size: 13px; }
 .banner { background: #e3b25c1a; border: 1px solid #e3b25c55; color: var(--warn); padding: 10px 14px; border-radius: 9px; margin-bottom: 16px; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .keybox { font-family: ui-monospace, monospace; background: #0a0d11; padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--accent); word-break: break-all; }
+
+.plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 14px; }
+.plan-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 4px; }
+.plan-box.hot { border-color: var(--accent); }
+.plan-box.current { box-shadow: 0 0 0 2px var(--accent) inset; }
+.plan-box .price { font-size: 26px; font-weight: 700; margin-top: 6px; }
+.plan-box .price span { font-size: 14px; font-weight: 400; margin-left: 2px; }
+.plan-box ul { padding-left: 18px; color: var(--dim); margin: 10px 0 14px; font-size: 14px; flex: 1; }
+.plan-box button { justify-content: center; }
+.meter { height: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; margin-top: 10px; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+@media (max-width: 900px) { .plans { grid-template-columns: 1fr; } }

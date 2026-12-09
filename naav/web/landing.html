@@ -23,7 +23,11 @@
   .features h3 { margin: 0 0 8px; font-size: 16px; }
   .features p { margin: 0; color: var(--dim); font-size: 14.5px; }
   h2.section { font-size: 28px; margin: 0 0 22px; }
-  .pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding-bottom: 80px; }
+  .pricing { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding-bottom: 20px; }
+  .plan { display: flex; flex-direction: column; }
+  .plan ul { flex: 1; }
+  .plan .tag { font-size: 11.5px; color: var(--accent); border: 1px solid var(--accent); border-radius: 99px; padding: 1px 8px; font-weight: 600; }
+  .fine { color: var(--dim); font-size: 13.5px; padding-bottom: 80px; }
   .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
   .plan.hot { border-color: var(--accent); }
   .plan .price { font-size: 30px; font-weight: 700; margin: 8px 0 2px; }
@@ -65,28 +69,36 @@ $ curl -X POST …/v1/pcs/pc_7f3a…/exec \
   <div><h3>Desktop in the browser</h3><p>Open the full graphical desktop of any PC in one click, through a private, signed-in tunnel.</p></div>
   <div><h3>Keep or throw away</h3><p>Stop a PC and keep its disk for later, or make it throwaway and it disappears when time runs out.</p></div>
   <div><h3>Files and jobs</h3><p>Upload and download files, start long jobs in the background, read their logs after they finish.</p></div>
-  <div><h3>Per-minute billing</h3><p>Prepaid credit charged by the minute while a PC runs. Stopped PCs cost nothing. Top up with a card.</p></div>
+  <div><h3>Plans or pay as you go</h3><p>A monthly plan with computer-hours, or prepaid credit charged by the minute while a PC runs. Stopped PCs cost nothing.</p></div>
 </section>
 
 <section id="pricing">
-  <h2 class="section">Simple pricing</h2>
-  <div class="pricing">
-    <div class="plan"><b>Small</b><div class="price" data-size="0">–</div><div class="dim" data-spec="0"></div><ul><li>Bots and scripts</li><li>Per-minute billing</li></ul></div>
-    <div class="plan hot"><b>Medium</b><div class="price" data-size="1">–</div><div class="dim" data-spec="1"></div><ul><li>Builds and Docker</li><li>Browser desktop</li></ul></div>
-    <div class="plan"><b>Free start</b><div class="price" id="bonus">–</div><div class="dim">credit on signup</div><ul><li>Try every feature</li><li>No card needed</li></ul></div>
+  <h2 class="section">Pricing</h2>
+  <div class="pricing" id="planCards">
+    <div class="plan"><b>Pay as you go</b><div class="price" id="paygPrice">–</div><div class="dim" id="paygSpec">per hour, 2 CPU · 4 GiB</div>
+      <ul><li>Prepaid credit, charged by the minute</li><li>Stopped PCs cost nothing</li><li id="bonusLine">Welcome credit on signup</li></ul></div>
   </div>
+  <p class="fine">Prices in US dollars. A computer-hour is one hour of a 2 CPU · 4 GiB PC: 1 CPU · 2 GiB counts half, 4 CPU · 8 GiB counts two.
+  Allowances reset on the 1st of each month (UTC). AI model usage is not included: you connect your own AI account or key. Monthly plans, cancel any time.</p>
 </section>
 
 <footer>Naav runs on <a href="https://github.com/Microck/raft">Raft</a>, open-source self-hosted Linux workspaces. Prices are set by this server's operator.</footer>
 <script>
 fetch("/v1/pricing").then((r) => r.json()).then((p) => {
   if (!p.billing) { document.getElementById("pricing").remove(); return; }
-  p.sizes.slice(0, 2).forEach((s, i) => {
-    document.querySelector(`[data-size="${i}"]`).innerHTML = `${s.perHourText}<span class="dim" style="font-size:15px">/hour</span>`;
-    document.querySelector(`[data-spec="${i}"]`).textContent = `${s.cpu} CPU · ${s.memoryGiB} GiB RAM`;
-  });
-  document.getElementById("bonus").textContent = p.signupCreditText;
-  if (p.signupCredit > 0) document.getElementById("cta").textContent = `Get ${p.signupCreditText} free credit`;
+  const mid = p.sizes.find((s) => s.cpu === 2 && s.memoryGiB === 4) || p.sizes[0];
+  document.getElementById("paygPrice").innerHTML = `${mid.perHourText}<span class="dim" style="font-size:15px">/hour</span>`;
+  document.getElementById("paygSpec").textContent = `per running hour, ${mid.cpu} CPU · ${mid.memoryGiB} GiB`;
+  if (p.signupCredit > 0) {
+    document.getElementById("bonusLine").textContent = `${p.signupCreditText} free credit on signup`;
+    document.getElementById("cta").textContent = `Get ${p.signupCreditText} free credit`;
+  }
+  document.getElementById("planCards").insertAdjacentHTML("beforeend", p.plans.map((x) => `
+    <div class="plan ${x.id === "pro" ? "hot" : ""}"><div class="row" style="justify-content:space-between"><b>${x.name}</b>${x.id === "pro" ? '<span class="tag">Most popular</span>' : ""}</div>
+      <div class="price">${x.priceText}<span class="dim" style="font-size:15px">/month</span></div><div class="dim">About ${x.perDayText} a day</div>
+      <ul><li>${x.hours} computer-hours a month (about ${x.hoursPerDay} a day)</li><li>Up to ${x.maxPcs} PCs, up to ${x.maxCpu} CPU · ${x.maxMemoryGiB} GiB each</li>
+      <li>AI bots, desktop, API</li><li>Extra hours ${x.extraHourText} each</li></ul>
+      <a class="btn ${x.id === "pro" ? "" : "ghost"}" href="/app?signup=1" style="justify-content:center;margin-top:12px">Get ${x.name}</a></div>`).join(""));
 });
 </script>
 </body>

@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS users (
     disabled INTEGER NOT NULL DEFAULT 0,
     max_pcs INTEGER,
     balance INTEGER NOT NULL DEFAULT 0,      -- millionths of the currency unit
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    plan TEXT NOT NULL DEFAULT '',           -- '', 'starter', 'pro' or 'max'
+    plan_until INTEGER NOT NULL DEFAULT 0,   -- the plan holds until this Unix time
+    plan_sub TEXT                            -- the payment provider's subscription id
 );
 CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
@@ -99,6 +102,12 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_id TEXT,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plan_usage (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    month TEXT NOT NULL,                     -- 'YYYY-MM' in UTC; allowances reset on the 1st
+    used INTEGER NOT NULL DEFAULT 0,         -- computer-hours from the plan, in millionths
+    PRIMARY KEY (user_id, month)
+);
 CREATE TABLE IF NOT EXISTS audit (
     at INTEGER NOT NULL,
     user_id TEXT,
@@ -132,7 +141,12 @@ class Store:
             ("boat_name", "TEXT"),
             ("next_proc", "INTEGER NOT NULL DEFAULT 1"),
             ("bots_host", "TEXT"),
-        ]
+        ],
+        "users": [
+            ("plan", "TEXT NOT NULL DEFAULT ''"),
+            ("plan_until", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_sub", "TEXT"),
+        ],
     }
 
     def migrate(self):

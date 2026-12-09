@@ -15,6 +15,7 @@ from pathlib import Path
 from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
+from .plans import PLANS, month, next_reset, per_day, weight
 from .guest import BOTS_PORT, Guest
 from .whatsapp import Alerts
 
@@ -316,15 +317,115 @@ class Service:
             "billing": self.config["billing"],
             "symbol": symbol(self.config["currency"]),
             "botsAvailable": bool(self.config["bots_domain"]),
+            "plan": self.plan_view(user),
         }
 
     def limits(self, user):
+        plan = self.plan_of(user) or {}
         return {
-            "maxPcs": user.get("max_pcs") or self.config["max_pcs"],
-            "maxCpu": self.config["max_cpu"],
-            "maxMemoryGiB": self.config["max_memory_gib"],
+            "maxPcs": max(user.get("max_pcs") or self.config["max_pcs"], plan.get("maxPcs", 0)),
+            "maxCpu": max(self.config["max_cpu"], plan.get("maxCpu", 0)),
+            "maxMemoryGiB": max(self.config["max_memory_gib"], plan.get("maxMemoryGiB", 0)),
             "maxTtl": self.config["max_ttl"],
         }
+
+    # ------------------------------------------------------------ plans
+
+    def plan_of(self, user, at=None):
+        """The user's monthly plan while it is paid for, else None."""
+        plan = PLANS.get(user.get("plan") or "")
+        if plan and (user.get("plan_until") or 0) > (at or now()):
+            return {**plan, "id": user["plan"]}
+        return None
+
+    def plan_used(self, user_id, at=None):
+        """Computer-hours of this month's allowance used, in millionths."""
+        row = self.store.one(
+            "SELECT used FROM plan_usage WHERE user_id = ? AND month = ?", user_id, month(at)
+        )
+        return row["used"] if row else 0
+
+    def plan_left(self, user, at=None):
+        plan = self.plan_of(user, at)
+        return max(0, plan["hours"] * MICRO - self.plan_used(user["id"], at)) if plan else 0
+
+    def plan_view(self, user):
+        plan = self.plan_of(user)
+        if not plan:
+            return None
+        used = self.plan_used(user["id"])
+        return {
+            "id": plan["id"], "name": plan["name"], "price": plan["price"], "hours": plan["hours"],
+            "usedHours": round(used / MICRO, 2), "hoursLeft": round(max(0, plan["hours"] * MICRO - used) / MICRO, 2),
+            "until": user["plan_until"], "resetsAt": next_reset(),
+            "renews": bool(user.get("plan_sub")) and not str(user.get("plan_sub")).startswith("admin"),
+        }  # fmt: skip
+
+    def plan_catalog(self):
+        sellable = set(self.payments.plans())
+        extra = self.config["extra_hour"]
+        return [
+            {"id": pid, **plan, "perDay": per_day(plan["price"]), "perDayText": self.fmt(per_day(plan["price"]) * MICRO),
+             "priceText": f"{symbol(self.config['currency'])}{plan['price']:g}", "hoursPerDay": round(plan["hours"] / 30, 1),
+             "extraHourText": self.fmt(extra), "available": pid in sellable}
+            for pid, plan in PLANS.items()
+        ]  # fmt: skip
+
+    def set_plan(self, user_id, plan, until, sub, actor):
+        """Record a plan state: from the payment provider, or from an admin."""
+        if plan and plan not in PLANS:
+            raise ApiError(400, "bad_request", f"plan must be one of: {', '.join(PLANS)}")
+        user = self.store.one("SELECT * FROM users WHERE id = ?", user_id)
+        if not user:
+            return None
+        if sub != "admin" and user["plan_sub"] and user["plan_sub"] != sub and until == 0:
+            return user  # an old subscription ending does not end a newer one
+        self.store.run(
+            "UPDATE users SET plan = ?, plan_until = ?, plan_sub = ? WHERE id = ?",
+            plan if until else "", until, sub, user_id,
+        )  # fmt: skip
+        self.store.audit(actor, "billing.plan", {"user": user_id, "plan": plan, "until": until})
+        if until and (user["plan"] != plan or (user["plan_until"] or 0) < now()):
+            self.alerts.admin(f"New plan: {PLANS[plan]['name']} for {user['email']}")
+        return self.store.one("SELECT * FROM users WHERE id = ?", user_id)
+
+    def apply_plan_state(self, state):
+        if state:
+            self.set_plan(state["user"], state["plan"], state["until"], state["sub"], state["user"])
+
+    def subscribe(self, user, body):
+        plan = str(body.get("plan") or "")
+        if plan not in PLANS:
+            raise ApiError(400, "bad_request", f"plan must be one of: {', '.join(PLANS)}")
+        if not self.config["billing"]:
+            raise ApiError(409, "billing_off", "billing is off on this server")
+        current = self.plan_of(self.store.one("SELECT * FROM users WHERE id = ?", user["id"]))
+        if (
+            current
+            and self.plan_view(
+                {**user, **self.store.one("SELECT * FROM users WHERE id = ?", user["id"])}
+            )["renews"]
+        ):
+            raise ApiError(
+                409, "has_plan",
+                f"you are on the {current['name']} plan; to change plans, cancel it from your "
+                "payment receipt email or ask support, then pick the new one",
+            )  # fmt: skip
+        started = self.payments.create_subscription(
+            plan,
+            {"email": user["email"], "user_id": user["id"], "return_url": self.config["public_url"] + "/app"},
+        )  # fmt: skip
+        self.store.audit(user["id"], "billing.subscribe", {"plan": plan})
+        if started.get("state"):
+            self.apply_plan_state(started["state"])
+        return {"checkoutUrl": started.get("checkoutUrl"), **self.billing(user)}
+
+    def confirm_plan(self, user, body):
+        state = self.payments.subscription(body.get("subscriptionId"))
+        if not state or state["user"] != user["id"]:
+            raise ApiError(402, "not_paid", "the subscription has not started")
+        self.apply_plan_state(state)
+        return self.billing(user)
 
     def list_keys(self, user):
         rows = self.store.all(
@@ -364,10 +465,23 @@ class Service:
             user_id, amount, kind, reference, now(),
         )  # fmt: skip
 
+    def hourly(self, user, cpu, memory_gib, at=None):
+        """What one running hour of this size costs the user from the wallet now."""
+        if self.plan_of(user, at):
+            return (
+                0
+                if self.plan_left(user, at) > 0
+                else round(self.config["extra_hour"] * weight(cpu, memory_gib))
+            )
+        return self.rate(cpu, memory_gib)
+
     def require_funds(self, user, cpu, memory_gib):
         if not self.config["billing"]:
             return
-        needed = self.rate(cpu, memory_gib) * MIN_RUNTIME // 3600
+        user = self.store.one("SELECT * FROM users WHERE id = ?", user["id"])
+        needed = self.hourly(user, cpu, memory_gib) * MIN_RUNTIME // 3600
+        if needed == 0:
+            return
         balance = self.store.one("SELECT balance FROM users WHERE id = ?", user["id"])["balance"]
         if balance < needed:
             raise ApiError(
@@ -383,13 +497,23 @@ class Service:
         seconds = until - start
         if seconds <= 0:
             return 0
-        amount = (
-            self.rate(pc["cpu"], pc["memory_gib"]) * seconds // 3600
-            if self.config["billing"]
-            else 0
-        )
         day = time.strftime("%Y-%m-%d", time.gmtime(until))
         with self.store.tx():
+            amount, covered = 0, 0
+            if self.config["billing"]:
+                user = self.store.one("SELECT * FROM users WHERE id = ?", pc["user_id"])
+                if self.plan_of(user, until):
+                    # Computer-hours come from the plan first, the rest at the extra-hour price.
+                    needed = round(weight(pc["cpu"], pc["memory_gib"]) * seconds * MICRO / 3600)
+                    covered = min(needed, self.plan_left(user, until))
+                    amount = (needed - covered) * self.config["extra_hour"] // MICRO
+                    self.store.run(
+                        "INSERT INTO plan_usage VALUES (?, ?, ?) ON CONFLICT(user_id, month) "
+                        "DO UPDATE SET used = used + excluded.used",
+                        pc["user_id"], month(until), covered,
+                    )  # fmt: skip
+                else:
+                    amount = self.rate(pc["cpu"], pc["memory_gib"]) * seconds // 3600
             self.store.run(
                 "UPDATE pcs SET metered_at = ?, cost = cost + ? WHERE id = ?",
                 until,
@@ -433,6 +557,7 @@ class Service:
             "gibHour": c["price_gib_hour"] / MICRO,
             "signupCredit": c["signup_credit"] / MICRO,
             "signupCreditText": self.fmt(c["signup_credit"]),
+            "plans": self.plan_catalog(),
             "sizes": [
                 {"cpu": cpu, "memoryGiB": mem, "perHourText": self.fmt(self.rate(cpu, mem))}
                 for cpu, mem in dict.fromkeys(sizes)
@@ -445,7 +570,9 @@ class Service:
         running = self.store.all(
             "SELECT * FROM pcs WHERE user_id = ? AND status = 'running'", user["id"]
         )
-        burn = sum(self.rate(p["cpu"], p["memory_gib"]) for p in running)
+        user = self.store.one("SELECT * FROM users WHERE id = ?", user["id"])
+        burn = sum(self.hourly(user, p["cpu"], p["memory_gib"]) for p in running)
+        plan_burn = sum(weight(p["cpu"], p["memory_gib"]) for p in running)
         ledger = self.store.all(
             "SELECT amount, kind, reference, at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 50",
             user["id"],
@@ -472,6 +599,9 @@ class Service:
                 "minTopup": self.config["min_topup"] / MICRO,
             },
             "payments": self.payments.public(),
+            "plan": self.plan_view(user),
+            "planBurn": plan_burn,
+            "plans": self.plan_catalog(),
             "ledger": [
                 {**r, "amount": r["amount"] / MICRO, "amountText": self.fmt(r["amount"])}
                 for r in ledger
@@ -536,8 +666,11 @@ class Service:
         return self.billing(user)
 
     def webhook(self, raw, headers):
-        for order_id, payment_id in self.payments.webhook(raw, headers):
-            self.credit_order(order_id, payment_id)
+        for event in self.payments.webhook(raw, headers):
+            if isinstance(event, dict):
+                self.apply_plan_state(event)
+            else:
+                self.credit_order(*event)
         return {"ok": True}
 
     def credit_order(self, order_id, payment_id):
@@ -1016,10 +1149,12 @@ class Service:
         if not self.config["billing"]:
             return
         broke = self.store.all(
-            "SELECT DISTINCT u.id, u.email FROM users u JOIN pcs p ON p.user_id = u.id "
+            "SELECT DISTINCT u.* FROM users u JOIN pcs p ON p.user_id = u.id "
             "WHERE p.status = 'running' AND u.balance <= 0"
         )
         for user in broke:
+            if self.plan_left(user) > 0:
+                continue  # the plan's hours still cover it
             for pc in self.store.all(
                 "SELECT * FROM pcs WHERE user_id = ? AND status = 'running'", user["id"]
             ):
@@ -1101,7 +1236,8 @@ class Service:
         return [
             {"id": r["id"], "email": r["email"], "admin": bool(r["is_admin"]), "verified": bool(r["verified"]),
              "disabled": bool(r["disabled"]), "balanceText": self.fmt(r["balance"]), "pcs": r["pcs"],
-             "maxPcs": r["max_pcs"] or self.config["max_pcs"], "createdAt": r["created_at"]}
+             "maxPcs": r["max_pcs"] or self.config["max_pcs"], "createdAt": r["created_at"],
+             "plan": (self.plan_of(r) or {}).get("id", ""), "planUntil": r["plan_until"]}
             for r in rows
         ]  # fmt: skip
 
@@ -1138,6 +1274,11 @@ class Service:
             self.store.run(
                 "UPDATE users SET verified = ? WHERE id = ?", int(bool(body["verified"])), target_id
             )
+        if "plan" in body:
+            # An admin grant: the plan for a number of days (30 unless given), or "" to end it.
+            plan = str(body["plan"] or "")
+            days = self.bounded(body, "planDays", 30, 1, 3660)
+            self.set_plan(target_id, plan, now() + days * 86400 if plan else 0, "admin", user["id"])
         if "credit" in body:
             amount = body["credit"]
             if (

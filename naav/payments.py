@@ -4,6 +4,11 @@ Every provider answers the same three questions:
   create_order  start a payment for an amount in minor units (cents, paise)
   confirm       did this order get paid? (called when the buyer comes back)
   webhook       which orders does this signed provider event say are paid?
+
+Monthly plans are Dodo subscriptions (or 'fake' in development):
+  create_subscription  start a subscription checkout for a plan
+  subscription         the plan state of a subscription id, read from the provider
+Webhooks also return plan states, as dicts: {user, plan, sub, until}.
 """
 
 import base64
@@ -17,6 +22,16 @@ import urllib.parse
 import urllib.request
 
 from .errors import ApiError
+
+
+def iso_time(text):
+    """Unix time of an ISO 8601 timestamp such as 2026-01-09T10:00:00Z; 0 if unreadable."""
+    try:
+        from datetime import datetime
+
+        return int(datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp())
+    except (TypeError, ValueError):
+        return 0
 
 
 def http(request, what):
@@ -44,6 +59,18 @@ class NoPayments:
     def webhook(self, raw, headers):
         raise ApiError(400, "bad_signature", "no payment provider")
 
+    def plans(self):
+        """Plans this provider can sell."""
+        return []
+
+    def create_subscription(self, plan, context):
+        raise ApiError(
+            503, "plans_off", "monthly plans are not set up on this server; ask the admin"
+        )
+
+    def subscription(self, sub_id):
+        return None
+
     def public(self):
         return {"provider": self.name}
 
@@ -58,6 +85,14 @@ class FakePayments(NoPayments):
 
     def confirm(self, order_id, body):
         return "pay_fake" if body.get("signature") == "fake" else None
+
+    def plans(self):
+        return ["starter", "pro", "max"]
+
+    def create_subscription(self, plan, context):
+        # No checkout: the plan starts at once, for a month.
+        return {"state": {"user": context["user_id"], "plan": plan, "sub": f"sub_fake_{secrets.token_hex(6)}",
+                          "until": int(time.time()) + 31 * 86400}}  # fmt: skip
 
 
 class Stripe(NoPayments):
@@ -151,7 +186,10 @@ class Dodo(NoPayments):
     HOSTS = {"live": "https://live.dodopayments.com", "test": "https://test.dodopayments.com"}
     TOLERANCE = 300  # seconds a webhook signature stays valid
 
-    def __init__(self, api_key, webhook_secret, product_id, mode="live"):
+    GRACE = 3 * 86400  # a renewal may arrive a little after the billing date
+    ENDED = {"cancelled", "expired", "failed", "on_hold"}
+
+    def __init__(self, api_key, webhook_secret, product_id, mode="live", plan_products=None):
         if not api_key or not product_id:
             raise SystemExit("NAAV_PAYMENTS=dodo needs NAAV_DODO_API_KEY and NAAV_DODO_PRODUCT_ID")
         if mode not in self.HOSTS:
@@ -160,6 +198,7 @@ class Dodo(NoPayments):
         self.webhook_secret = webhook_secret
         self.product_id = product_id
         self.api = self.HOSTS[mode]
+        self.plan_products = {plan: pid for plan, pid in (plan_products or {}).items() if pid}
 
     def call(self, method, path, body=None):
         request = urllib.request.Request(
@@ -220,11 +259,62 @@ class Dodo(NoPayments):
         ):
             raise ApiError(400, "bad_signature", "webhook signature mismatch")
         event = json.loads(raw)
-        if event.get("type") != "payment.succeeded":
+        kind = str(event.get("type") or "")
+        data = event.get("data") or {}
+        if kind.startswith("subscription."):
+            state = self.plan_state(data)
+            return [state] if state else []
+        if kind != "payment.succeeded":
             return []
-        payment = event.get("data") or {}
-        order = self.paid({**payment, "status": "succeeded"})
-        return [(order, payment.get("payment_id", ""))] if order else []
+        order = self.paid({**data, "status": "succeeded"})
+        return [(order, data.get("payment_id", ""))] if order else []
+
+    # -- monthly plans: one subscription product per plan
+
+    def plans(self):
+        return list(self.plan_products)
+
+    def create_subscription(self, plan, context):
+        product = self.plan_products.get(plan)
+        if not product:
+            raise ApiError(503, "plans_off", f"the {plan} plan is not set up on this server")
+        session = self.call(
+            "POST",
+            "/checkouts",
+            {
+                "product_cart": [{"product_id": product, "quantity": 1}],
+                "customer": {"email": context["email"], "name": context["email"].split("@")[0]},
+                "return_url": context["return_url"] + "?plan=" + urllib.parse.quote(plan),
+                "metadata": {"naav_user": context["user_id"], "naav_plan": plan},
+            },
+        )
+        return {"checkoutUrl": session["checkout_url"]}
+
+    def subscription(self, sub_id):
+        sub_id = str(sub_id or "")
+        if not sub_id or not sub_id.replace("_", "").isalnum():
+            return None
+        return self.plan_state(self.call("GET", f"/subscriptions/{urllib.parse.quote(sub_id)}"))
+
+    def plan_state(self, sub):
+        """{user, plan, sub, until} from a Dodo subscription; until is 0 once it has ended.
+
+        The plan comes from the product that was bought, never from metadata alone."""
+        user = (sub.get("metadata") or {}).get("naav_user")
+        plan = next(
+            (p for p, pid in self.plan_products.items() if pid == sub.get("product_id")), None
+        )
+        sub_id = sub.get("subscription_id")
+        if not user or not plan or not sub_id:
+            return None
+        status = sub.get("status")
+        until = 0
+        if status == "active" or (status == "cancelled" and sub.get("next_billing_date")):
+            until = iso_time(sub.get("next_billing_date"))
+            until = until + self.GRACE if until and status == "active" else until
+        if status in self.ENDED - {"cancelled"}:
+            until = 0
+        return {"user": user, "plan": plan, "sub": sub_id, "until": until}
 
     def verify_webhook(self, raw, webhook_id, stamp, header, now=None):
         # Standard Webhooks: base64 HMAC-SHA256 of "id.timestamp.body" with the whsec_ key.
@@ -307,6 +397,7 @@ def build(config):
             config["dodo_webhook_secret"],
             config["dodo_product_id"],
             config["dodo_mode"],
+            config.get("dodo_plans"),
         )
     if kind == "stripe":
         return Stripe(config["stripe_secret_key"], config["stripe_webhook_secret"])

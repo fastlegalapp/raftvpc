@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import secrets
 import shlex
 import socket
@@ -168,12 +169,48 @@ class MockBackend:
         return {handle: box["status"] for handle, box in self.boxes.items()}
 
     def exec(self, handle, command, *, detach=False, timeout=300):
-        self.known(handle)
+        box = self.known(handle)
         if detach:
             job = secrets.token_hex(4)
             self.jobs[job] = command
             return {"job": job}
+        guest = self.guest(box, command)
+        if guest is not None:
+            return guest
         return {"exitCode": 0, "stdout": f"mock: {shlex.join(command)}\n", "stderr": ""}
+
+    def guest(self, box, command):
+        """Fake the agent helpers from guest.py so the Boat API can be tested."""
+        ok = {"exitCode": 0, "stderr": ""}
+        if command[:2] == ["bash", "-c"] and "naav-ready" in command[2]:
+            box["agent"] = True
+            return {**ok, "stdout": "naav-ready\n"}
+        if command[:1] == ["timeout"] and command[6:7] == ["naav-run"]:
+            script, limit = command[7], int(command[5])
+            asleep = re.search(r"\bsleep (\d+)", script)
+            if asleep and int(asleep.group(1)) > limit:
+                return {"exitCode": 124, "stdout": "", "stderr": ""}
+            if "echo captured" in script:
+                return {**ok, "stdout": "captured\n"}
+            echo = re.fullmatch(r"echo (\w+)", script.strip())
+            return {**ok, "stdout": f"{echo.group(1)}\n" if echo else f"mock: {script}\n"}
+        if command[:2] == ["naav-proc", "start"]:
+            box.setdefault("procs", {})[command[2]] = command[3]
+            return {**ok, "stdout": command[2] + "\n"}
+        if command[:2] == ["naav-proc", "status"]:
+            script = box.get("procs", {}).get(command[2])
+            if script is None:
+                return {
+                    **ok,
+                    "stdout": json.dumps({"known": False, "running": False, "status": "lost"}),
+                }
+            out = f"mock: {script}\n"[-int(command[3]) :]
+            record = {"known": True, "running": False, "status": "exited", "exitCode": 0, "signal": None,
+                      "stdout": out, "stderr": "", "stdoutTruncated": False, "stderrTruncated": False}  # fmt: skip
+            return {**ok, "stdout": json.dumps(record)}
+        if command[:1] in (["install"], ["chown"]):
+            return {**ok, "stdout": ""}
+        return None
 
     def simple(self, command, *args, **kwargs):
         if command == "destroy":

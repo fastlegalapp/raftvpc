@@ -51,8 +51,19 @@ CREATE TABLE IF NOT EXISTS pcs (
     expires_at INTEGER,                      -- when Raft stops it unless extended
     metered_at INTEGER,                      -- usage is charged up to this time
     cost INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'pc',         -- 'pc', or 'agent' (set up for agent clients)
+    boat_id TEXT UNIQUE,                     -- bx_... id on the Boat-compatible API
+    boat_name TEXT,
+    next_proc INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS boat_creates (
+    user_id TEXT NOT NULL,
+    idem_key TEXT NOT NULL,
+    pc_id TEXT,                              -- NULL while the first request runs
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, idem_key)
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
@@ -100,6 +111,7 @@ class Store:
     def __init__(self, path):
         self.path = path
         self.local = threading.local()
+        self.migrate()
         self.db().executescript(SCHEMA)
 
     def db(self):
@@ -111,6 +123,28 @@ class Store:
             conn.execute("PRAGMA foreign_keys=ON")
             self.local.conn = conn
         return conn
+
+    COLUMNS = {
+        "pcs": [
+            ("kind", "TEXT NOT NULL DEFAULT 'pc'"),
+            ("boat_id", "TEXT"),
+            ("boat_name", "TEXT"),
+            ("next_proc", "INTEGER NOT NULL DEFAULT 1"),
+        ]
+    }
+
+    def migrate(self):
+        """Add columns that newer versions need to a database an older version made."""
+        db = self.db()
+        for table, columns in self.COLUMNS.items():
+            have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            if not have:
+                continue  # a fresh database: SCHEMA creates the table
+            for name, kind in columns:
+                if name not in have:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        if {row[1] for row in db.execute("PRAGMA table_info(pcs)")}:
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pcs_boat_id ON pcs(boat_id)")
 
     def close_thread(self):
         """Request threads are short-lived: close their connection when they finish."""

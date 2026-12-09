@@ -9,8 +9,9 @@ operation is one `raft --json` call.
 browser / bot ──HTTPS──> Naav ──raft --json──SSH──> Incus host(s) ──> PCs (VMs)
                           ├─ accounts, email verification, password reset
                           ├─ API keys, quotas, rate limits
-                          ├─ per-minute billing, Razorpay top-ups
+                          ├─ per-minute billing in USD, Stripe (or Razorpay) top-ups
                           ├─ browser desktop proxy (noVNC over a raft tunnel)
+                          ├─ Boat-compatible API for OpenMausBot (/api/v1)
                           └─ admin panel and audit log
 ```
 
@@ -24,8 +25,9 @@ Standard library Python only, like the Raft CLI.
 | Bots | API keys (`nv_live_…`), REST API, Python SDK (`naav/client.py`), Telegram bot example |
 | PCs | create (CPU, RAM, lifetime, keep/throwaway disk), stop, start, extend, delete, live state |
 | Inside a PC | run commands, background jobs with logs and cancel, upload/download files, usage counters |
-| Desktop | one click opens the PC's graphical desktop (noVNC) through a signed-in proxy |
-| Billing | prepaid credit, charged per minute while running, welcome credit, Razorpay (UPI/cards), out-of-credit stop with email |
+| Desktop | one click opens the PC's graphical desktop (noVNC) through Naav's proxy, with an expiring private link |
+| OpenMausBot | bots get a full computer (desktop, mouse/keyboard, screenshots, terminal, files, browser) through a Boat-compatible API |
+| Billing | prepaid USD credit, charged per minute while running, welcome credit, Stripe Checkout (or Razorpay), out-of-credit stop with email |
 | Admin | stats, users (add credit, disable), all PCs (delete), audit log; the first account is admin |
 | Safety | PBKDF2 passwords, hashed keys, per-user isolation, quotas, rate limits, login throttling, VMs by default |
 | Pages | landing page with live prices `/`, dashboard `/app`, API docs `/docs` |
@@ -66,7 +68,60 @@ naav.example.com {
 }
 ```
 
-## Payments (Razorpay)
+## OpenMausBot
+
+[OpenMausBot](https://github.com/milind-soni/OpenMausBot) gives each bot a "cloud
+computer" through the Boat v1 API. Naav answers that API at `/api/v1`, so a bot's
+computer becomes a Naav PC: the person can watch it, take over its desktop from the
+dashboard, and pays for it per minute like any PC.
+
+1. In the Naav dashboard open **OpenMausBot** and create a key.
+2. Start OpenMausBot with:
+
+```bash
+OMB_BOAT_API=https://naav.example.com/api/v1
+BOX_TOKEN=nv_live_...
+```
+
+   or paste the key in OpenMausBot under **Settings → AI → Other services**.
+
+What Naav does for it:
+
+| OpenMausBot needs | Naav |
+| --- | --- |
+| create, name, sleep, wake, delete a computer | an agent PC (2 CPU, 4 GiB by default); sleep = stop, disk kept |
+| run commands (30 s limit, longer ones in the background) | as the desktop user `developer`, `HOME=/home/user`, `DISPLAY=:99` |
+| screenshots, mouse, keyboard, clipboard, open links | `scrot`, `xdotool`, `xclip`, `xdg-open` with Chromium, installed on first boot |
+| take-over link | a private noVNC link that works without logging in, for 12 hours |
+| copy files in and out | one-time HTTPS links under `/api/v1/transfer/` |
+| billing errors | `402` with a link to the billing page |
+
+Notes:
+
+- **Use HTTPS.** OpenMausBot only follows file links over https (plain http works only on localhost).
+- The guest setup (`naav/guest.py`) runs after every create and wake. It installs
+  missing tools with apt, so images built from `images/incus/build.sh` (which now
+  include them) start faster, and guests without internet need that image.
+- Bots must stay within the account's limits: number of PCs, CPU, memory and run time.
+
+## Payments
+
+Prices are in US dollars by default (`NAAV_CURRENCY=USD`): $0.03 per CPU hour and
+$0.01 per GiB hour, $1 welcome credit, $5 smallest top-up.
+
+### Stripe
+
+```bash
+NAAV_PAYMENTS=stripe \
+NAAV_STRIPE_SECRET_KEY=sk_live_... \
+NAAV_STRIPE_WEBHOOK_SECRET=whsec_... \
+python3 -m naav
+```
+
+People pay on Stripe Checkout and return to the dashboard. In Stripe add a webhook
+to `https://YOUR_HOST/v1/billing/webhook` for `checkout.session.completed`.
+
+### Razorpay (India)
 
 ```bash
 NAAV_PAYMENTS=razorpay \
@@ -77,8 +132,8 @@ python3 -m naav
 ```
 
 In the Razorpay dashboard add a webhook to `https://YOUR_HOST/v1/billing/webhook`
-for `order.paid`. Credit is added once per order, whether the checkout callback or
-the webhook arrives first. Without a provider (`NAAV_PAYMENTS=none`) the admin adds
+for `order.paid`. With either provider, credit is added once per order, whether the
+return from checkout or the webhook arrives first. Without a provider (`NAAV_PAYMENTS=none`) the admin adds
 credit by hand. `NAAV_BILLING=0` turns billing off entirely.
 
 ## Email
@@ -92,7 +147,7 @@ PCs (`NAAV_REQUIRE_VERIFY`). Without SMTP, emails are written to the server log.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NAAV_HOST` / `NAAV_PORT` | `127.0.0.1` / `8080` | listen address |
-| `NAAV_PUBLIC_URL` | `http://127.0.0.1:8080` | used in email links |
+| `NAAV_PUBLIC_URL` | `http://127.0.0.1:8080` | used in email, payment, desktop and file links |
 | `NAAV_DB` | `naav/naav.db` | SQLite database |
 | `NAAV_BACKEND` | `raft` | `raft` or `mock` |
 | `NAAV_RAFT` | `python3 raft.py` from this repo | command that runs the Raft CLI |
@@ -106,10 +161,10 @@ PCs (`NAAV_REQUIRE_VERIFY`). Without SMTP, emails are written to the server log.
 | `NAAV_RATE_PER_MINUTE` / `NAAV_LOGIN_PER_MINUTE` | `120` / `10` | API and login throttles |
 | `NAAV_TRUST_PROXY` | `0` | read the client IP from `X-Forwarded-For` |
 | `NAAV_BILLING` | `1` | per-minute billing |
-| `NAAV_CURRENCY` | `INR` | currency |
-| `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `1.0` / `0.5` | price per running hour |
-| `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `20` / `100` | welcome credit, smallest top-up |
-| `NAAV_PAYMENTS` | `none` (`fake` with mock) | `razorpay`, `fake` or `none` |
+| `NAAV_CURRENCY` | `USD` | currency |
+| `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `0.03` / `0.01` | price per running hour |
+| `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `1` / `5` | welcome credit, smallest top-up |
+| `NAAV_PAYMENTS` | `none` (`fake` with mock) | `stripe`, `razorpay`, `fake` or `none` |
 | `NAAV_METER_SECONDS` / `NAAV_RECONCILE_SECONDS` | `60` / `300` | billing tick, sync with `raft list` |
 | `NAAV_DESKTOP_IDLE` | `1800` | close idle desktops after this many seconds |
 | `NAAV_DESKTOP_PORT_MIN` / `_MAX` | `47000` / `47999` | local ports for desktop tunnels |
@@ -146,7 +201,8 @@ allowed chat its own PC (`/new`, `/run ls`, `/stop`, `/delete`).
 - Lifetime is Raft's TTL. Raft's host timer stops the PC at the deadline; Naav stops
   charging at the same moment and syncs with `raft list` every few minutes.
 - The desktop is `raft desktop --backend novnc`, a tunnel on Naav's 127.0.0.1,
-  reached only through Naav's proxy with a per-PC cookie.
+  reached only through Naav's proxy at `/d/<random token>/`. Links expire after 12
+  hours and when the PC stops.
 
 ## Production checklist
 

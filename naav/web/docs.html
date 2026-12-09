@@ -94,7 +94,7 @@ curl -s -X DELETE $NAAV/v1/pcs/pc_... -H "Authorization: Bearer $KEY"</pre>
   -H "Authorization: Bearer $KEY" --data-binary @app.py</pre>
 
     <h2 id="desktop">Desktop</h2>
-    <p><span class="m POST">POST</span> /v1/pcs/{id}/desktop returns a URL and sets a private cookie. Open the URL in the same browser to use the PC's graphical desktop (noVNC). <span class="m DELETE">DELETE</span> closes it. Idle desktops close after 30 minutes.</p>
+    <p><span class="m POST">POST</span> /v1/pcs/{id}/desktop returns a private link to the PC's graphical desktop (noVNC). Anyone holding the link can use that one desktop, so treat it like a password; it stops working after 12 hours or when the PC stops. A "starting" page shows until the desktop is up. <span class="m DELETE">DELETE</span> closes it. Idle desktops close after 30 minutes.</p>
 
     <h2 id="billing">Billing</h2>
     <p>Prepaid credit, charged by the minute for each running PC: CPU-hours plus GiB-hours. When credit runs out, running PCs are stopped (disks kept). New accounts get welcome credit.</p>
@@ -129,6 +129,7 @@ print(naav.job(pc["id"], job))
 print(naav.job_logs(pc["id"], job))
 naav.delete_pc(pc["id"])</pre>
     <p>A ready Telegram bot is in <code>naav/examples/telegram_bot.py</code>.</p>
+  
   </main>
 </div>
 <script>document.querySelectorAll(".origin").forEach((e) => (e.textContent = location.origin));</script>

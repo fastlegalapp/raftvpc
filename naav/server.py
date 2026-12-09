@@ -4,21 +4,22 @@ python3 -m naav                         # real Raft backend
 NAAV_BACKEND=mock python3 -m naav       # no hosts, for development and demos
 """
 
+import html
 import json
 import re
 import socket
 import sys
 import threading
 import time
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import config as settings
 from . import payments
 from .backends import MockBackend, RaftBackend
+from .boat import Boat
 from .config import HERE, VERSION
-from .desktop import Desktops, pipe
+from .desktop import STARTING_PAGE, Desktops, pipe
 from .errors import ApiError
 from .mail import Mailer
 from .service import Service
@@ -70,7 +71,7 @@ PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook"}
 CREATED = {"signup", "key_create", "pc_create", "order_create"}
 PAGES = {"/": "landing.html", "/app": "app.html", "/docs": "docs.html"}
 STATIC = re.compile(r"^/static/([a-z0-9-]+\.(css|js))$")
-DESKTOP = re.compile(r"^/desktop/(pc_[0-9a-f]+)(/.*)?$")
+DESKTOP = re.compile(r"^/d/([A-Za-z0-9_-]{20,64})(/.*)?$")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
@@ -80,6 +81,7 @@ SECURITY_HEADERS = {
 
 class Handler(BaseHTTPRequestHandler):
     service: Service = None
+    boat: Boat = None
     server_version = f"Naav/{VERSION}"
     protocol_version = "HTTP/1.1"
 
@@ -147,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
         desktop = DESKTOP.match(url.path)
         if desktop:
             return self.proxy_desktop(desktop.group(1), desktop.group(2) or "/", url.query)
+        if url.path.startswith("/api/v1/"):
+            return self.boat_dispatch(method, url)
         try:
             for route_method, pattern, name in COMPILED:
                 match = pattern.match(url.path)
@@ -171,13 +175,51 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"internal error on {method} {url.path}: {error!r}\n")
             self.send_json(500, {"error": {"code": "internal", "message": "internal server error"}})
 
-    def proxy_desktop(self, pc_id, path, query):
-        cookie = SimpleCookie(self.headers.get("Cookie", ""))
-        token = cookie["naav_desktop"].value if "naav_desktop" in cookie else None
-        port = self.service.desktops.resolve(token, pc_id)
-        if port is None:
-            body = b"<p>Desktop session expired. Open it again from the Naav dashboard.</p>"
+    def boat_dispatch(self, method, url):
+        """The Boat-compatible API for agent clients (see boat.py)."""
+        try:
+            status, result = self.boat.dispatch(
+                method,
+                url.path,
+                parse_qs(url.query),
+                self.headers,
+                self.read_body,
+                lambda: self.service.authenticate(self.headers.get("Authorization")),
+            )
+        except Exception as error:  # noqa: BLE001
+            sys.stderr.write(f"internal error on {method} {url.path}: {error!r}\n")
+            status, result = (
+                500,
+                {
+                    "ok": False,
+                    "code": "internal",
+                    "message": "internal server error",
+                    "error": {
+                        "code": "internal",
+                        "message": "internal server error",
+                        "details": {},
+                    },
+                },
+            )
+        if status >= 400:
+            self.close_connection = True
+        if isinstance(result, bytes):
+            return self.respond(status, result, "application/octet-stream")
+        return self.send_json(status, result)
+
+    def proxy_desktop(self, token, path, query):
+        state, detail = self.service.desktops.resolve(token)
+        if state is None:
+            body = b"<p>This desktop link expired. Open the desktop again to get a new one.</p>"
             return self.respond(403, body, "text/html; charset=utf-8")
+        if state == "starting":
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                return self.respond(503, b"desktop is starting", "text/plain")
+            return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8")
+        if state == "failed":
+            body = f"<p>The desktop could not start: {html.escape(detail)}</p>".encode()
+            return self.respond(502, body, "text/html; charset=utf-8")
+        port = detail
         try:
             upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
         except OSError:
@@ -221,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.dispatch("DELETE")
+
+    def do_PATCH(self):
+        self.dispatch("PATCH")
 
     def path_param(self, query):
         values = query.get("path")
@@ -290,10 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.service.lifecycle(user, pc, "usage", {})
 
     def r_desktop_open(self, user, query, pc):
-        result = self.service.open_desktop(user, pc)
-        secure = "; Secure" if self.service.config["public_url"].startswith("https") else ""
-        cookie = f"naav_desktop={result.pop('token')}; Path=/desktop/{pc}/; HttpOnly; SameSite=Strict{secure}"
-        return result, {"Set-Cookie": cookie}
+        return self.service.open_desktop(user, pc)
 
     def r_desktop_close(self, user, query, pc):
         return self.service.close_desktop(user, pc)
@@ -384,7 +426,7 @@ def background(service):
 
 
 def serve(service):
-    handler = type("NaavHandler", (Handler,), {"service": service})
+    handler = type("NaavHandler", (Handler,), {"service": service, "boat": Boat(service)})
     return ThreadingHTTPServer((service.config["host"], service.config["port"]), handler)
 
 

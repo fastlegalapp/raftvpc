@@ -32,6 +32,7 @@ class Base(unittest.TestCase):
         cls.service = server.build(config)
         cls.httpd = server.serve(cls.service)
         cls.url = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.service.config["public_url"] = cls.url
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
         Naav(cls.url).signup("root@example.com", "correct-horse")  # first account: admin
 
@@ -215,19 +216,195 @@ class Flow(Base):
         ivy = self.user("ivy@example.com")
         pc = ivy.create_pc()
         opened = ivy.request("POST", f"/v1/pcs/{pc['id']}/desktop", {})
-        # Without the cookie the proxy refuses.
+        self.assertTrue(opened["url"].startswith("/d/"))
+        # A made-up token is refused; the real link works without any credentials.
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(self.url + opened["url"])
+            urllib.request.urlopen(self.url + "/d/" + "x" * 32 + "/vnc.html")
         self.assertEqual(caught.exception.code, 403)
-        token = self.service.desktops.tokens and next(iter(self.service.desktops.tokens))
-        request = urllib.request.Request(
-            self.url + opened["url"], headers={"Cookie": f"naav_desktop={token}"}
-        )
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(self.url + opened["url"]) as response:
             self.assertIn(b"developer@", response.read())
         self.assertTrue(ivy.list_pcs()[0]["desktop"])
         ivy.stop(pc["id"])
         self.assertFalse(self.service.desktops.active())
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(self.url + opened["url"])
+        self.assertEqual(caught.exception.code, 403)
+
+
+class BoatApi(Base):
+    """The calls OpenMausBot makes, in the order it makes them (see boat.py)."""
+
+    def boat(self, key, method, path, body=None, headers=None, raw=False):
+        data = (
+            None
+            if body is None
+            else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        )
+        request = urllib.request.Request(
+            self.url + "/api/v1" + path if not path.startswith("http") else path,
+            data=data,
+            method=method,
+            headers={
+                "authorization": f"Bearer {key}",
+                "content-type": "application/json",
+                **(headers or {}),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request) as response:
+                content = response.read()
+                return response.status, content if raw else json.loads(content)
+        except urllib.error.HTTPError as error:
+            content = error.read()
+            return error.code, json.loads(content) if content.startswith(b"{") else content
+
+    def ready(self, key, sandbox):
+        for _ in range(100):
+            status, body = self.boat(key, "GET", f"/sandboxes/{sandbox}")
+            if body["sandbox"]["state"] == "ready":
+                return body["sandbox"]
+            time.sleep(0.05)
+        self.fail(f"{sandbox} never became ready: {body}")
+
+    def test_openmausbot_lifecycle(self):
+        key = self.user("bot@example.com").api_key
+        # Settings -> verify token
+        self.assertEqual(self.boat(key, "GET", "/sandboxes?limit=1")[0], 200)
+        self.assertEqual(self.boat("boat_wrong", "GET", "/sandboxes?limit=1")[0], 401)
+        # Create, idempotently
+        idem = {"Idempotency-Key": "8a6e0804-2bd0-4672-b79f-d97a2b7c7c6e"}
+        status, created = self.boat(
+            key, "POST", "/sandboxes", {"ttlSeconds": 28800, "noEnv": True}, idem
+        )
+        self.assertEqual(status, 202)
+        sandbox = created["sandbox"]["id"]
+        self.assertRegex(sandbox, r"^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$")
+        again = self.boat(key, "POST", "/sandboxes", {"ttlSeconds": 28800, "noEnv": True}, idem)[1]
+        self.assertEqual(again["sandbox"]["id"], sandbox)
+        self.assertEqual(
+            self.boat(key, "PATCH", f"/sandboxes/{sandbox}", {"name": "ogb-abc-bot-123456"})[0], 200
+        )
+        self.assertEqual(self.ready(key, sandbox)["name"], "ogb-abc-bot-123456")
+        listed = self.boat(key, "GET", "/sandboxes?limit=200")[1]
+        self.assertEqual([s["id"] for s in listed["sandboxes"]], [sandbox])
+        self.assertIsNone(listed["pageInfo"]["nextCursor"])
+        # Desktop link (create fails without it) works without the key
+        desktop = self.boat(key, "POST", f"/sandboxes/{sandbox}/desktop?vnc=1")[1]["desktopUrl"]
+        with urllib.request.urlopen(desktop) as response:
+            self.assertIn(b"developer@", response.read())
+        # Commands
+        result = self.boat(key, "POST", f"/sandboxes/{sandbox}/commands", {"command": "echo hi"})[1]
+        self.assertEqual((result["exitCode"], result["stdout"]), (0, "hi\n"))
+        slow = self.boat(key, "POST", f"/sandboxes/{sandbox}/commands", {"command": "sleep 40"})
+        self.assertEqual(slow[0], 200)
+        self.assertEqual(
+            (slow[1]["exitCode"], slow[1]["timedOut"], slow[1]["signal"]), (143, True, "SIGTERM")
+        )
+        started = self.boat(
+            key, "POST", f"/sandboxes/{sandbox}/commands", {"command": "make", "detached": True}
+        )[1]
+        self.assertEqual(started["processId"], 1)
+        process = self.boat(key, "GET", f"/sandboxes/{sandbox}/commands/1?tailBytes=12000")[1]
+        self.assertIs(process["running"], False)
+        self.assertEqual((process["status"], process["exitCode"]), ("exited", 0))
+        self.assertEqual(
+            self.boat(key, "GET", f"/sandboxes/{sandbox}/commands/99?tailBytes=1")[0], 404
+        )
+        # Screenshot: the command, then the raw bytes, then the base64 fallback
+        shot = self.boat(
+            key,
+            "POST",
+            f"/sandboxes/{sandbox}/commands",
+            {"command": "scrot ...; test -s f && echo captured"},
+        )
+        self.assertIn("captured", shot[1]["stdout"])
+        handle = self.service.store.one("SELECT handle FROM pcs WHERE boat_id = ?", sandbox)[
+            "handle"
+        ]
+        self.service.backend.files[(handle, "/tmp/ogb-panel.jpg")] = b"\xff\xd8jpeg"
+        self.assertEqual(
+            self.boat(
+                key, "GET", f"/sandboxes/{sandbox}/artifacts?path=/tmp/ogb-panel.jpg", raw=True
+            )[1],
+            b"\xff\xd8jpeg",
+        )
+        read = self.boat(
+            key, "GET", f"/sandboxes/{sandbox}/files?path=/tmp/ogb-panel.jpg&encoding=base64"
+        )[1]
+        self.assertEqual((read["content"], read["size"]), ("/9hqcGVn", 6))
+        self.assertEqual(
+            self.boat(key, "GET", f"/sandboxes/{sandbox}/artifacts?path=/nope")[0], 404
+        )
+        # Copy links: relative paths land in /home/user (really /home/developer)
+        up = self.boat(
+            key,
+            "POST",
+            f"/sandboxes/{sandbox}/files/upload-url",
+            {"path": "work/q.sql", "ttlSeconds": 300},
+        )[1]
+        self.assertEqual((up["method"], up["path"]), ("PUT", "/home/user/work/q.sql"))
+        put = urllib.request.Request(up["url"], data=b"select 1", method="PUT")
+        with urllib.request.urlopen(put) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(
+            self.service.backend.files[(handle, "/home/developer/work/q.sql")], b"select 1"
+        )
+        down = self.boat(
+            key,
+            "POST",
+            f"/sandboxes/{sandbox}/files/download-url",
+            {"path": "/home/user/work/q.sql"},
+        )[1]
+        self.assertEqual(down["method"], "GET")
+        with urllib.request.urlopen(down["url"]) as response:
+            self.assertEqual(response.read(), b"select 1")
+        # Sleep and wake
+        self.assertEqual(self.boat(key, "POST", f"/sandboxes/{sandbox}/stop")[0], 200)
+        self.assertEqual(
+            self.boat(key, "GET", f"/sandboxes/{sandbox}")[1]["sandbox"]["state"], "archived"
+        )
+        self.assertEqual(self.boat(key, "POST", f"/sandboxes/{sandbox}/stop")[0], 200)
+        self.assertEqual(
+            self.boat(key, "PATCH", f"/sandboxes/{sandbox}", {"name": "ogb-set-aside-2026-12-09"})[
+                0
+            ],
+            200,
+        )
+        self.assertIn(self.boat(key, "POST", f"/sandboxes/{sandbox}/resume")[0], (202, 409))
+        self.assertIn(self.boat(key, "POST", f"/sandboxes/{sandbox}/resume")[0], (200, 202, 409))
+        self.ready(key, sandbox)
+        # Delete
+        status, deleting = self.boat(
+            key, "DELETE", f"/sandboxes/{sandbox}", headers={"X-Ascii-Confirm-Delete": sandbox}
+        )
+        self.assertEqual(status, 202)
+        self.assertRegex(deleting["operation"]["id"], r"^bdop_[0-9a-f]{32}$")
+        self.assertEqual(
+            (deleting["operation"]["targetId"], deleting["operation"]["status"]),
+            (sandbox, "completed"),
+        )
+        self.assertEqual(self.boat(key, "GET", f"/sandboxes/{sandbox}")[0], 404)
+        self.assertEqual(self.boat(key, "GET", "/sandboxes")[1]["sandboxes"], [])
+
+    def test_boat_errors_and_billing(self):
+        client = self.user("broke@example.com")
+        key = client.api_key
+        # Other people's sandboxes are invisible.
+        other = self.user("other@example.com").api_key
+        sandbox = self.boat(other, "POST", "/sandboxes", {})[1]["sandbox"]["id"]
+        status, body = self.boat(key, "GET", f"/sandboxes/{sandbox}")
+        self.assertEqual(status, 404)
+        self.assertEqual(
+            (body["ok"], body["code"], body["error"]["code"]), (False, "not_found", "not_found")
+        )
+        # Out of credit: 402 with a billing link.
+        self.service.store.run("UPDATE users SET balance = 0 WHERE email = 'broke@example.com'")
+        status, body = self.boat(key, "POST", "/sandboxes", {})
+        self.assertEqual(status, 402)
+        self.assertTrue(body["error"]["details"]["billingUrl"].endswith("/app#billing"))
+        # Agent PCs are ordinary Naav PCs, sized for a desktop agent.
+        mine = self.service.store.one("SELECT kind, cpu FROM pcs WHERE boat_id = ?", sandbox)
+        self.assertEqual((mine["kind"], mine["cpu"]), ("agent", 2))
 
 
 class Verification(Base):

@@ -263,7 +263,7 @@ $("pcCpu").onchange = $("pcMem").onchange = priceHint;
 loaders.pcs = async () => {
   pcs = (await api("GET", "/v1/pcs")).pcs;
   $("pcRows").innerHTML = pcs.length ? pcs.map((p) => `<tr>
-    <td><b>${esc(p.name)}</b><div class="dim mono" style="font-size:12px">${p.id}</div></td>
+    <td><b>${esc(p.name)}</b>${p.agent ? ' <span class="pill agent">bot</span>' : ""}<div class="dim mono" style="font-size:12px">${p.id}</div></td>
     <td><span class="pill ${p.status}">${p.status}</span>${p.error ? `<div class="msg" style="font-size:12px">${esc(p.error)}</div>` : ""}</td>
     <td>${p.cpu} CPU · ${p.memoryGiB} GiB${p.vm ? " · VM" : ""}${p.disposable ? " · throwaway" : ""}</td>
     <td>${p.pricePerHourText}/h</td><td>${p.costText}</td><td>${p.status === "running" ? left(p.expiresAt) : "–"}</td>

@@ -13,11 +13,15 @@ import time
 from pathlib import Path
 
 from .config import MICRO, money, symbol
+from .desktop import Desktops
 from .errors import ApiError
+from .guest import Guest
 
 PBKDF2_ROUNDS = 310_000
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_RUNTIME = 600  # a PC may start only if the balance covers this many seconds
+SETUP_DEADLINE = 1800  # an agent PC still setting up after this long has failed
+BOAT_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 
 
 def now():
@@ -79,6 +83,8 @@ class Service:
         self.limiter = RateLimiter(config["rate_per_minute"])
         self.login_limiter = RateLimiter(config["login_per_minute"])
         self.create_lock = threading.Lock()
+        self.guest = Guest(backend)
+        self.provisioning = set()  # pc ids with a setup thread running
 
     def fmt(self, micro):
         return money(micro, self.config["currency"])
@@ -550,6 +556,8 @@ class Service:
             "cost": row["cost"] / MICRO,
             "costText": self.fmt(row["cost"]),
             "desktop": row["id"] in self.desktops.active(),
+            "agent": row["kind"] == "agent",
+            "sandboxId": row["boat_id"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -562,17 +570,32 @@ class Service:
             )
         return value
 
-    def create_pc(self, user, body):
+    def create_pc(self, user, body, *, boat_name=None):
+        """Create a PC. An agent PC ("agent": true) is set up for agent clients
+        (see guest.py) in the background: it reads 'creating' until it is ready."""
         if self.config["require_verify"] and not user["verified"]:
             raise ApiError(403, "verify_email", "confirm your email first; check your inbox")
         limits = self.limits(user)
-        cpu = self.bounded(body, "cpu", 1, 1, limits["maxCpu"])
-        memory = self.bounded(body, "memoryGiB", 2, 1, limits["maxMemoryGiB"])
+        agent = bool(body.get("agent", False))
+        cpu = self.bounded(
+            body, "cpu", min(2, limits["maxCpu"]) if agent else 1, 1, limits["maxCpu"]
+        )
+        memory = self.bounded(
+            body,
+            "memoryGiB",
+            min(4, limits["maxMemoryGiB"]) if agent else 2,
+            1,
+            limits["maxMemoryGiB"],
+        )
         ttl = self.bounded(body, "ttl", 3600, 60, limits["maxTtl"])
         disposable = bool(body.get("disposable", False))
-        name = re.sub(r"[^\w .-]", "", str(body.get("name") or "my-pc"))[:48] or "my-pc"
+        fallback = "agent-pc" if agent else "my-pc"
+        name = re.sub(r"[^\w .-]", "", str(body.get("name") or fallback))[:48] or fallback
         self.require_funds(user, cpu, memory)
         pc_id = new_id("pc")
+        boat_id = (
+            "bx_" + "".join(secrets.choice(BOAT_ALPHABET) for _ in range(8)) if agent else None
+        )
         # The count and the insert must not interleave, or two requests pass one slot.
         with self.create_lock:
             active = self.store.one(
@@ -585,10 +608,55 @@ class Service:
                 )
             self.store.run(
                 "INSERT INTO pcs (id, user_id, name, status, cpu, memory_gib, ttl, disposable, vm, "
-                "created_at, updated_at) VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?)",
+                "kind, boat_id, boat_name, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 pc_id, user["id"], name, cpu, memory, ttl, int(disposable),
-                int(self.config["vm"]), now(), now(),
+                int(self.config["vm"]), "agent" if agent else "pc", boat_id, boat_name, now(), now(),
             )  # fmt: skip
+        self.store.audit(user["id"], "pc.create", {"pc": pc_id, "agent": agent})
+        if agent:
+            self.in_background(
+                pc_id, lambda: self.provision(user, pc_id, cpu, memory, ttl, disposable, name)
+            )
+            return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", pc_id))
+        self.provision(user, pc_id, cpu, memory, ttl, disposable, name)
+        return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", pc_id))
+
+    def in_background(self, pc_id, work):
+        def run():
+            try:
+                work()
+            except ApiError:
+                pass  # already recorded on the PC
+            except Exception as error:  # noqa: BLE001
+                sys.stderr.write(f"[setup {pc_id}] {error!r}\n")
+                self.fail(pc_id, "internal error during setup")
+            finally:
+                self.provisioning.discard(pc_id)
+                self.store.close_thread()
+
+        self.provisioning.add(pc_id)
+        threading.Thread(target=run, daemon=True).start()
+
+    def fail(self, pc_id, message):
+        self.store.run(
+            "UPDATE pcs SET status = 'failed', error = ?, updated_at = ? "
+            "WHERE id = ? AND status IN ('creating', 'starting')",
+            message[:500], now(), pc_id,
+        )  # fmt: skip
+
+    def set_up_agent(self, pc_id, handle):
+        """Install the agent helpers; the VM may still be booting, so retry a while."""
+        deadline = time.monotonic() + 300
+        while True:
+            try:
+                return self.guest.bootstrap(handle)
+            except ApiError as error:
+                if error.code == "pc_gone" or time.monotonic() > deadline:
+                    raise
+                time.sleep(5)
+
+    def provision(self, user, pc_id, cpu, memory, ttl, disposable, name):
         try:
             handle = self.backend.create(
                 cpu=cpu,
@@ -599,19 +667,30 @@ class Service:
                 purpose=f"Naav PC {pc_id} ({name})",
             )
         except ApiError as error:
-            self.store.run(
-                "UPDATE pcs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
-                error.message[:500], now(), pc_id,
-            )  # fmt: skip
+            self.fail(pc_id, error.message)
             raise
         started = now()
         self.store.run(
-            "UPDATE pcs SET handle = ?, status = 'running', metered_at = ?, expires_at = ?, updated_at = ? "
-            "WHERE id = ?",
-            handle, started, started + ttl, started, pc_id,
+            "UPDATE pcs SET handle = ?, updated_at = ? WHERE id = ?", handle, started, pc_id
+        )
+        row = self.store.one("SELECT * FROM pcs WHERE id = ?", pc_id)
+        if row["status"] != "creating":
+            # Deleted while Raft was creating it: remove the new box as well.
+            self.destroy(row, user["id"])
+            return
+        if row["kind"] == "agent":
+            try:
+                self.set_up_agent(pc_id, handle)
+            except ApiError as error:
+                self.fail(pc_id, error.message)
+                raise
+        # Deleted while it was being set up: do not bring it back.
+        started = now()
+        self.store.run(
+            "UPDATE pcs SET status = 'running', metered_at = ?, expires_at = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'creating'",
+            started, started + ttl, started, pc_id,
         )  # fmt: skip
-        self.store.audit(user["id"], "pc.create", {"pc": pc_id, "handle": handle})
-        return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", pc_id))
 
     def list_pcs(self, user):
         rows = self.store.all(
@@ -724,6 +803,10 @@ class Service:
                 self.require_funds(user, row["cpu"], row["memory_gib"])
             else:
                 self.charge(row, min(now(), row["expires_at"] or now()))
+            if action == "resume" and row["kind"] == "agent":
+                self.resume_agent(row, ttl)
+                self.store.audit(user["id"], "pc.resume", {"pc": pc_id})
+                return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", row["id"]))
             self.guarded(row, lambda: self.backend.simple(action, "--ttl", str(ttl), row["handle"]))
             self.store.run(
                 "UPDATE pcs SET ttl = ?, status = 'running', expires_at = ?, metered_at = ?, updated_at = ? "
@@ -735,6 +818,38 @@ class Service:
             return self.guarded(row, lambda: self.backend.simple("usage", row["handle"]))
         self.store.audit(user["id"], f"pc.{action}", {"pc": pc_id})
         return self.pc_view(self.store.one("SELECT * FROM pcs WHERE id = ?", row["id"]))
+
+    def resume_agent(self, row, ttl):
+        """Start a stopped agent PC in the background; it reads 'starting' until set up."""
+        claimed = self.store.run(
+            "UPDATE pcs SET status = 'starting', error = NULL, updated_at = ? "
+            "WHERE id = ? AND status = 'stopped'",
+            now(), row["id"],
+        ).rowcount  # fmt: skip
+        if not claimed:
+            return False
+
+        def work():
+            try:
+                self.guarded(
+                    row, lambda: self.backend.simple("resume", "--ttl", str(ttl), row["handle"])
+                )
+                self.set_up_agent(row["id"], row["handle"])
+            except ApiError as error:
+                current = self.store.one("SELECT status FROM pcs WHERE id = ?", row["id"])
+                if current and current["status"] == "starting":
+                    # It may be running with setup unfinished; say what went wrong.
+                    self.fail(row["id"], error.message)
+                raise
+            started = now()
+            self.store.run(
+                "UPDATE pcs SET ttl = ?, status = 'running', expires_at = ?, metered_at = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'starting'",
+                ttl, started + ttl, started, started, row["id"],
+            )  # fmt: skip
+
+        self.in_background(row["id"], work)
+        return True
 
     def destroy(self, row, actor):
         if row["handle"]:
@@ -774,12 +889,9 @@ class Service:
     def open_desktop(self, user, pc_id):
         row = self.pc(user, pc_id)
         self.running(row)
-        token = self.guarded(row, lambda: self.desktops.open(user["id"], row["id"], row["handle"]))
+        token = self.guarded(row, lambda: self.desktops.link(row["id"], row["handle"]))
         self.store.audit(user["id"], "pc.desktop", {"pc": pc_id})
-        url = (
-            f"/desktop/{pc_id}/vnc.html?autoconnect=1&resize=remote&path=desktop/{pc_id}/websockify"
-        )
-        return {"url": url, "token": token}
+        return {"url": Desktops.url(token)}
 
     def close_desktop(self, user, pc_id):
         row = self.pc(user, pc_id, ready=False)
@@ -827,6 +939,12 @@ class Service:
 
     def reconcile(self):
         """Match our records with what Raft really has."""
+        for pc in self.store.all(
+            "SELECT id FROM pcs WHERE status IN ('creating', 'starting') AND updated_at < ?",
+            now() - SETUP_DEADLINE,
+        ):
+            if pc["id"] not in self.provisioning:
+                self.fail(pc["id"], "setup did not finish in time")
         try:
             states = self.backend.states()
         except ApiError as error:

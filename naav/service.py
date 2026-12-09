@@ -16,6 +16,7 @@ from .config import MICRO, money, symbol
 from .desktop import Desktops
 from .errors import ApiError
 from .guest import BOTS_PORT, Guest
+from .whatsapp import Alerts
 
 PBKDF2_ROUNDS = 310_000
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -84,6 +85,7 @@ class Service:
         self.login_limiter = RateLimiter(config["login_per_minute"])
         self.create_lock = threading.Lock()
         self.guest = Guest(backend)
+        self.alerts = Alerts(config)
         # Tunnels to each AI bots PC's web edge, opened on first use.
         self.bots_tunnels = Desktops(
             backend, config, start=lambda handle, port: backend.forward(handle, BOTS_PORT, port)
@@ -124,9 +126,38 @@ class Service:
             if bonus:
                 self.ledger(user_id, bonus, "signup_bonus", None)
         self.store.audit(user_id, "signup")
+        self.alerts.admin(f"New signup: {email}")
         self.send_verification(user_id, email)
         key = self.issue_key(user_id, "default", "api")
         return {"user": self.user_view(user_id), "apiKey": key}
+
+    def ensure_admin(self, email, password):
+        """Create a confirmed admin account, or make an existing one admin with this password."""
+        email = email.strip().lower()
+        if not EMAIL.match(email):
+            raise ApiError(400, "bad_email", "a valid email is required")
+        if len(password) < 8:
+            raise ApiError(400, "weak_password", "password must have at least 8 characters")
+        existing = self.store.one("SELECT id FROM users WHERE email = ?", email)
+        if existing:
+            self.store.run(
+                "UPDATE users SET is_admin = 1, verified = 1, disabled = 0, password = ? WHERE id = ?",
+                hash_password(password), existing["id"],
+            )  # fmt: skip
+            self.store.run(
+                "DELETE FROM api_keys WHERE user_id = ? AND kind = 'session'", existing["id"]
+            )
+            self.store.audit(existing["id"], "admin.promote")
+            return existing["id"]
+        user_id = new_id("usr")
+        self.store.run(
+            "INSERT INTO users (id, email, password, is_admin, verified, balance, created_at) "
+            "VALUES (?, ?, ?, 1, 1, 0, ?)",
+            user_id, email, hash_password(password), now(),
+        )  # fmt: skip
+        self.issue_key(user_id, "default", "api")
+        self.store.audit(user_id, "admin.create")
+        return user_id
 
     def login(self, body, client="?"):
         self.check_login_rate(client)
@@ -529,6 +560,8 @@ class Service:
         self.store.audit(
             order["user_id"], "billing.paid", {"order": order_id, "payment": payment_id}
         )
+        email = self.store.one("SELECT email FROM users WHERE id = ?", order["user_id"])["email"]
+        self.alerts.admin(f"Payment received: {self.fmt(order['amount'])} from {email}")
 
     # ------------------------------------------------------------ PCs
 
@@ -657,11 +690,13 @@ class Service:
         threading.Thread(target=run, daemon=True).start()
 
     def fail(self, pc_id, message):
-        self.store.run(
+        failed = self.store.run(
             "UPDATE pcs SET status = 'failed', error = ?, updated_at = ? "
             "WHERE id = ? AND status IN ('creating', 'starting')",
             message[:500], now(), pc_id,
-        )  # fmt: skip
+        ).rowcount  # fmt: skip
+        if failed:
+            self.alerts.admin(f"PC {pc_id} failed to start: {message[:200]}")
 
     def set_up_agent(self, pc_id, handle):
         """Install the agent helpers; the VM may still be booting, so retry a while."""
@@ -996,6 +1031,7 @@ class Service:
                         continue
                 self.settle(pc, "deleted" if pc["disposable"] else "stopped")
                 self.store.audit(user["id"], "pc.stopped_no_credit", {"pc": pc["id"]})
+            self.alerts.admin(f"Out of credit, PCs stopped: {user['email']}")
             self.mailer.send(
                 user["email"],
                 "Your Naav PCs were stopped",

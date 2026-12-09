@@ -240,7 +240,7 @@ async function refreshMe() {
   $("verifyBanner").classList.toggle("hidden", me.verified || !me.verificationRequired);
 }
 async function boot() {
-  if (q.get("paid") && token) { try { await api("POST", "/v1/billing/verify", { orderId: q.get("paid") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app#billing"); }
+  if (q.get("paid") && token) { try { await api("POST", "/v1/billing/verify", { orderId: q.get("paid"), paymentId: q.get("payment_id") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app#billing"); }
   if (q.get("verify")) { try { await api("POST", "/v1/auth/verify", { token: q.get("verify") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app"); }
   if (!token) return showAuth(q.get("reset") ? "reset" : q.get("signup") ? "signup" : "login");
   try { await refreshMe(); } catch { return; }

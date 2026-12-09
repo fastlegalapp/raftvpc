@@ -1,4 +1,4 @@
-"""Credit top-ups: Stripe (USD and most currencies), Razorpay (INR), or 'fake' for development.
+"""Credit top-ups: Dodo Payments or Stripe (USD), Razorpay (INR), or 'fake' for development.
 
 Every provider answers the same three questions:
   create_order  start a payment for an amount in minor units (cents, paise)
@@ -139,6 +139,110 @@ class Stripe(NoPayments):
         return any(hmac.compare_digest(expected, signature) for signature in signatures)
 
 
+class Dodo(NoPayments):
+    """Dodo Payments checkout sessions for a one-time "pay what you want" product.
+
+    Create the product in the Dodo dashboard (one-time, USD, Pay What You Want on,
+    minimum price at or below Naav's smallest top-up); each session sets its amount.
+    https://docs.dodopayments.com/developer-resources/checkout-session
+    """
+
+    name = "dodo"
+    HOSTS = {"live": "https://live.dodopayments.com", "test": "https://test.dodopayments.com"}
+    TOLERANCE = 300  # seconds a webhook signature stays valid
+
+    def __init__(self, api_key, webhook_secret, product_id, mode="live"):
+        if not api_key or not product_id:
+            raise SystemExit("NAAV_PAYMENTS=dodo needs NAAV_DODO_API_KEY and NAAV_DODO_PRODUCT_ID")
+        if mode not in self.HOSTS:
+            raise SystemExit("NAAV_DODO_MODE must be live or test")
+        self.api_key = api_key
+        self.webhook_secret = webhook_secret
+        self.product_id = product_id
+        self.api = self.HOSTS[mode]
+
+    def call(self, method, path, body=None):
+        request = urllib.request.Request(
+            self.api + path,
+            data=json.dumps(body).encode() if body is not None else None,
+            method=method,
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+        )
+        return http(request, "Dodo Payments")
+
+    def create_order(self, amount_minor, currency, receipt, context):
+        # Naav's order id is the receipt: Dodo returns the buyer with ?payment_id=... appended.
+        session = self.call(
+            "POST",
+            "/checkouts",
+            {
+                "product_cart": [
+                    {"product_id": self.product_id, "quantity": 1, "amount": amount_minor}
+                ],
+                "customer": {"email": context["email"], "name": context["email"].split("@")[0]},
+                "billing_currency": currency,
+                "return_url": context["return_url"] + "?paid=" + urllib.parse.quote(receipt),
+                "metadata": {"naav_order": receipt, "naav_amount": str(amount_minor)},
+            },
+        )
+        return {"id": receipt, "checkoutUrl": session["checkout_url"]}
+
+    @staticmethod
+    def paid(payment, order_id=None):
+        """The Naav order a succeeded payment pays for, checked against what was asked."""
+        metadata = payment.get("metadata") or {}
+        order = metadata.get("naav_order")
+        try:
+            enough = (
+                int(payment.get("total_amount") or 0) >= int(metadata.get("naav_amount") or 0) > 0
+            )
+        except (TypeError, ValueError):
+            enough = False
+        if payment.get("status", "succeeded") != "succeeded" or not order or not enough:
+            return None
+        if order_id is not None and order != order_id:
+            return None
+        return order
+
+    def confirm(self, order_id, body):
+        payment_id = str(body.get("paymentId") or "")
+        if not payment_id.replace("_", "").isalnum():
+            return None
+        payment = self.call("GET", f"/payments/{urllib.parse.quote(payment_id)}")
+        return payment_id if self.paid(payment, order_id) else None
+
+    def webhook(self, raw, headers):
+        if not self.verify_webhook(
+            raw,
+            headers.get("webhook-id"),
+            headers.get("webhook-timestamp"),
+            headers.get("webhook-signature"),
+        ):
+            raise ApiError(400, "bad_signature", "webhook signature mismatch")
+        event = json.loads(raw)
+        if event.get("type") != "payment.succeeded":
+            return []
+        payment = event.get("data") or {}
+        order = self.paid({**payment, "status": "succeeded"})
+        return [(order, payment.get("payment_id", ""))] if order else []
+
+    def verify_webhook(self, raw, webhook_id, stamp, header, now=None):
+        # Standard Webhooks: base64 HMAC-SHA256 of "id.timestamp.body" with the whsec_ key.
+        if not self.webhook_secret or not webhook_id or not header or not str(stamp).isdigit():
+            return False
+        if abs((now or time.time()) - int(stamp)) > self.TOLERANCE:
+            return False
+        secret = self.webhook_secret.removeprefix("whsec_")
+        try:
+            key = base64.b64decode(secret)
+        except ValueError:
+            return False
+        signed = f"{webhook_id}.{stamp}.".encode() + raw
+        expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+        given = [part.split(",", 1)[1] for part in header.split() if part.startswith("v1,")]
+        return any(hmac.compare_digest(expected, signature) for signature in given)
+
+
 class Razorpay(NoPayments):
     name = "razorpay"
     API = "https://api.razorpay.com/v1"
@@ -197,6 +301,13 @@ class Razorpay(NoPayments):
 
 def build(config):
     kind = config["payments"]
+    if kind == "dodo":
+        return Dodo(
+            config["dodo_api_key"],
+            config["dodo_webhook_secret"],
+            config["dodo_product_id"],
+            config["dodo_mode"],
+        )
     if kind == "stripe":
         return Stripe(config["stripe_secret_key"], config["stripe_webhook_secret"])
     if kind == "razorpay":

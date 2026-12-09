@@ -180,6 +180,27 @@ python3 -m naav
 People pay on Stripe Checkout and return to the dashboard. In Stripe add a webhook
 to `https://YOUR_HOST/v1/billing/webhook` for `checkout.session.completed`.
 
+### Dodo Payments
+
+```bash
+NAAV_PAYMENTS=dodo \
+NAAV_DODO_API_KEY=... \
+NAAV_DODO_WEBHOOK_SECRET=whsec_... \
+NAAV_DODO_PRODUCT_ID=pdt_... \
+python3 -m naav
+```
+
+In the Dodo dashboard:
+
+1. Create a one-time product in USD with **Pay What You Want** pricing (minimum $0)
+   and put its id in `NAAV_DODO_PRODUCT_ID`. Naav sends the top-up amount with each checkout.
+2. Add a webhook to `https://YOUR_HOST/v1/billing/webhook` for `payment.succeeded`
+   and put its signing secret in `NAAV_DODO_WEBHOOK_SECRET`.
+3. `NAAV_DODO_MODE=test` uses the test environment (`test.dodopayments.com`).
+
+Credit is added only when Dodo reports the payment as `succeeded` for at least the
+amount asked, and only for the order it was made for.
+
 ### Razorpay (India)
 
 ```bash
@@ -197,9 +218,59 @@ credit by hand. `NAAV_BILLING=0` turns billing off entirely.
 
 ## Email
 
-Set `NAAV_SMTP_HOST`, `NAAV_SMTP_PORT`, `NAAV_SMTP_USER`, `NAAV_SMTP_PASSWORD` and
-`NAAV_SMTP_FROM`. With SMTP set, new users must confirm their email before creating
-PCs (`NAAV_REQUIRE_VERIFY`). Without SMTP, emails are written to the server log.
+Two ways to send email; ZeptoMail is used when its token is set.
+
+- **ZeptoMail:** `NAAV_ZEPTOMAIL_TOKEN` (the "Send Mail token" from your Mail Agent,
+  without the `Zoho-enczapikey` prefix) and `NAAV_MAIL_FROM`, for example
+  `Naav <no-reply@fastlegal.in>`, on a domain verified in ZeptoMail.
+  `NAAV_ZEPTOMAIL_URL` defaults to the India data centre
+  (`https://api.zeptomail.in/v1.1/email`); use your account's host if it is elsewhere.
+- **SMTP:** `NAAV_SMTP_HOST`, `NAAV_SMTP_PORT`, `NAAV_SMTP_USER`, `NAAV_SMTP_PASSWORD`.
+
+With either set, new users must confirm their email before creating PCs
+(`NAAV_REQUIRE_VERIFY`). With neither, emails are written to the server log.
+
+## WhatsApp alerts (Whatomate)
+
+Naav can message the admin on WhatsApp about signups, payments, PCs stopped for lack
+of credit and failed setups. In Whatomate approve a template with one body
+variable, for example `Naav: {{1}}`, create an API key, then set:
+
+| Variable | Meaning |
+| --- | --- |
+| `NAAV_WHATOMATE_URL` | your Whatomate address, e.g. `https://wa.example.com` |
+| `NAAV_WHATOMATE_KEY` | API key (`whm_...`) |
+| `NAAV_WHATOMATE_TEMPLATE` | template name |
+| `NAAV_ADMIN_WHATSAPP` | admin number with country code, e.g. `+919876543210` |
+
+Alerts are off unless all four are set.
+
+## Admin account
+
+Create the first admin (or make an existing user admin and reset their password) on
+the server:
+
+```bash
+python3 -m naav admin you@example.com
+```
+
+It asks for the password, or reads `NAAV_ADMIN_PASSWORD`. Use the same `NAAV_DB` as
+the running server. The admin page in the dashboard adds credit to any account.
+
+## Example: naav.fastlegal.in
+
+```bash
+export NAAV_PUBLIC_URL=https://naav.fastlegal.in NAAV_TRUST_PROXY=1
+export NAAV_PAYMENTS=dodo NAAV_DODO_API_KEY=... NAAV_DODO_WEBHOOK_SECRET=whsec_... NAAV_DODO_PRODUCT_ID=pdt_...
+export NAAV_ZEPTOMAIL_TOKEN=... NAAV_MAIL_FROM='Naav <no-reply@fastlegal.in>'
+export NAAV_WHATOMATE_URL=https://... NAAV_WHATOMATE_KEY=whm_... NAAV_WHATOMATE_TEMPLATE=naav_alert NAAV_ADMIN_WHATSAPP=+91...
+export NAAV_BOTS_DOMAIN=bots.naav.fastlegal.in   # optional: PCs with AI bots
+python3 -m naav admin admin@fastlegal.in  # once
+python3 -m naav
+```
+
+DNS: `naav.fastlegal.in` and, for AI bots, `*.bots.naav.fastlegal.in` point at the
+server. Keep keys in an environment file readable only by the service user, not in git.
 
 ## Settings
 
@@ -213,7 +284,7 @@ PCs (`NAAV_REQUIRE_VERIFY`). Without SMTP, emails are written to the server log.
 | `NAAV_LOCATION` | Raft default | Raft location for new PCs |
 | `NAAV_VM` | `1` | VMs (`raft new --vm`); `0` = containers, trusted users only |
 | `NAAV_SIGNUP` | `1` | `0` closes signup |
-| `NAAV_REQUIRE_VERIFY` | `1` when SMTP is set | email confirmation before creating PCs |
+| `NAAV_REQUIRE_VERIFY` | `1` when SMTP or ZeptoMail is set | email confirmation before creating PCs |
 | `NAAV_MAX_PCS` / `NAAV_MAX_CPU` / `NAAV_MAX_MEMORY_GIB` / `NAAV_MAX_TTL` | `3` / `2` / `4` / `86400` | per-user limits |
 | `NAAV_EXEC_TIMEOUT` | `300` | seconds for a synchronous command |
 | `NAAV_MAX_UPLOAD` | 50 MiB | upload limit |
@@ -223,7 +294,7 @@ PCs (`NAAV_REQUIRE_VERIFY`). Without SMTP, emails are written to the server log.
 | `NAAV_CURRENCY` | `USD` | currency |
 | `NAAV_PRICE_CPU_HOUR` / `NAAV_PRICE_GIB_HOUR` | `0.03` / `0.01` | price per running hour |
 | `NAAV_SIGNUP_CREDIT` / `NAAV_MIN_TOPUP` | `1` / `5` | welcome credit, smallest top-up |
-| `NAAV_PAYMENTS` | `none` (`fake` with mock) | `stripe`, `razorpay`, `fake` or `none` |
+| `NAAV_PAYMENTS` | `none` (`fake` with mock) | `stripe`, `razorpay`, `dodo`, `fake` or `none` |
 | `NAAV_METER_SECONDS` / `NAAV_RECONCILE_SECONDS` | `60` / `300` | billing tick, sync with `raft list` |
 | `NAAV_DESKTOP_IDLE` | `1800` | close idle desktops after this many seconds |
 | `NAAV_DESKTOP_PORT_MIN` / `_MAX` | `47000` / `47999` | local ports for desktop tunnels |

@@ -3,6 +3,7 @@
 python3 -m unittest naav.test_server
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -532,3 +533,104 @@ class RazorpaySignatures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Integrations(unittest.TestCase):
+    """Request shapes for Dodo Payments, ZeptoMail and Whatomate, without the network."""
+
+    def dodo(self):
+        dodo = payments.Dodo(
+            "dodo_test_key", "whsec_" + base64.b64encode(b"k" * 24).decode(), "pdt_1", "test"
+        )
+        dodo.calls = []
+
+        def call(method, path, body=None):
+            dodo.calls.append((method, path, body))
+            if path == "/checkouts":
+                return {
+                    "session_id": "cks_1",
+                    "checkout_url": "https://test.checkout.dodopayments.com/session/cks_1",
+                }
+            return dodo.answer
+
+        dodo.call = call
+        return dodo
+
+    def test_dodo_checkout_and_confirm(self):
+        dodo = self.dodo()
+        order = dodo.create_order(
+            1500,
+            "USD",
+            "rcpt_1",
+            {"email": "a@b.co", "user_id": "u", "return_url": "https://n/app"},
+        )
+        self.assertEqual(order["id"], "rcpt_1")
+        _, path, body = dodo.calls[0]
+        self.assertEqual(path, "/checkouts")
+        self.assertEqual(
+            body["product_cart"], [{"product_id": "pdt_1", "quantity": 1, "amount": 1500}]
+        )
+        self.assertEqual(body["return_url"], "https://n/app?paid=rcpt_1")
+        dodo.answer = {
+            "status": "succeeded",
+            "total_amount": 1500,
+            "metadata": {"naav_order": "rcpt_1", "naav_amount": "1500"},
+        }
+        self.assertEqual(dodo.confirm("rcpt_1", {"paymentId": "pay_9"}), "pay_9")
+        self.assertIsNone(dodo.confirm("rcpt_2", {"paymentId": "pay_9"}))  # someone else's payment
+        dodo.answer = {**dodo.answer, "total_amount": 100}
+        self.assertIsNone(dodo.confirm("rcpt_1", {"paymentId": "pay_9"}))  # paid less than asked
+        dodo.answer = {**dodo.answer, "total_amount": 1500, "status": "processing"}
+        self.assertIsNone(dodo.confirm("rcpt_1", {"paymentId": "pay_9"}))
+        self.assertIsNone(dodo.confirm("rcpt_1", {"paymentId": "../x"}))
+
+    def test_dodo_webhook_signature(self):
+        dodo = self.dodo()
+        raw = json.dumps({"type": "payment.succeeded", "data": {"payment_id": "pay_9", "total_amount": 1500,
+                          "metadata": {"naav_order": "rcpt_1", "naav_amount": "1500"}}}).encode()  # fmt: skip
+        stamp = str(int(time.time()))
+        digest = hmac.new(b"k" * 24, f"msg_1.{stamp}.".encode() + raw, hashlib.sha256).digest()
+        headers = {"webhook-id": "msg_1", "webhook-timestamp": stamp,
+                   "webhook-signature": "v1,bad v1," + base64.b64encode(digest).decode()}  # fmt: skip
+        self.assertEqual(dodo.webhook(raw, headers), [("rcpt_1", "pay_9")])
+        with self.assertRaises(payments.ApiError):
+            dodo.webhook(raw + b" ", headers)
+        old = {**headers, "webhook-timestamp": str(int(stamp) - 3600)}
+        with self.assertRaises(payments.ApiError):
+            dodo.webhook(raw, old)
+
+    def test_zeptomail_request(self):
+        from .mail import Mailer
+
+        mailer = Mailer({"zeptomail_token": "abc", "zeptomail_url": "https://api.zeptomail.in/v1.1/email",
+                         "smtp_from": "Naav <no-reply@fastlegal.in>", "smtp_host": ""})  # fmt: skip
+        request = mailer.zeptomail_request("u@x.co", "Hi", "Body")
+        self.assertEqual(request.get_header("Authorization"), "Zoho-enczapikey abc")
+        body = json.loads(request.data)
+        self.assertEqual(body["from"], {"address": "no-reply@fastlegal.in", "name": "Naav"})
+        self.assertEqual(body["to"], [{"email_address": {"address": "u@x.co"}}])
+        self.assertEqual((body["subject"], body["textbody"]), ("Hi", "Body"))
+
+    def test_whatomate_request(self):
+        from .whatsapp import Alerts
+
+        alerts = Alerts({"whatomate_url": "https://wa.example", "whatomate_key": "whm_x",
+                         "whatomate_template": "naav_alert", "admin_whatsapp": "+91 98765-43210"})  # fmt: skip
+        self.assertTrue(alerts.enabled)
+        request = alerts.request("New signup: a@b.co")
+        self.assertEqual(request.full_url, "https://wa.example/api/messages/template")
+        self.assertEqual(request.get_header("X-api-key"), "whm_x")
+        self.assertEqual(json.loads(request.data), {"phone_number": "919876543210", "template_name": "naav_alert",
+                                                    "template_params": {"1": "New signup: a@b.co"}})  # fmt: skip
+        self.assertFalse(Alerts({}).enabled)
+
+
+class AdminCommand(Base):
+    def test_ensure_admin(self):
+        self.service.ensure_admin("Boss@Example.com", "long-password-1")
+        boss = self.login("boss@example.com", "long-password-1")
+        me = boss.me()
+        self.assertTrue(me["admin"] and me["verified"])
+        self.user("pat@example.com")
+        self.service.ensure_admin("pat@example.com", "another-password")
+        self.assertTrue(self.login("pat@example.com", "another-password").me()["admin"])

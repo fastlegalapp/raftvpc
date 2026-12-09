@@ -27,6 +27,7 @@ MICRO = 1_000_000  # balances are integer millionths of one currency unit
 def load():
     backend = os.environ.get("NAAV_BACKEND", "raft")
     smtp = os.environ.get("NAAV_SMTP_HOST", "")
+    zepto = os.environ.get("NAAV_ZEPTOMAIL_TOKEN", "")
     return {
         "host": os.environ.get("NAAV_HOST", "127.0.0.1"),
         "port": env_int("NAAV_PORT", 8080),
@@ -41,7 +42,7 @@ def load():
         # Raft containers share the host kernel. Strangers must get VMs.
         "vm": env_bool("NAAV_VM", True),
         "signup_open": env_bool("NAAV_SIGNUP", True),
-        "require_verify": env_bool("NAAV_REQUIRE_VERIFY", bool(smtp)),
+        "require_verify": env_bool("NAAV_REQUIRE_VERIFY", bool(smtp or zepto)),
         "max_pcs": env_int("NAAV_MAX_PCS", 3),
         "max_cpu": env_int("NAAV_MAX_CPU", 2),
         "max_memory_gib": env_int("NAAV_MAX_MEMORY_GIB", 4),
@@ -63,17 +64,33 @@ def load():
         "reconcile_seconds": env_int("NAAV_RECONCILE_SECONDS", 300),
         # Payments: stripe, razorpay, fake (development: every order is paid at once) or none
         "payments": os.environ.get("NAAV_PAYMENTS", "fake" if backend == "mock" else "none"),
+        "dodo_api_key": os.environ.get("NAAV_DODO_API_KEY", ""),
+        "dodo_webhook_secret": os.environ.get("NAAV_DODO_WEBHOOK_SECRET", ""),
+        "dodo_product_id": os.environ.get("NAAV_DODO_PRODUCT_ID", ""),
+        "dodo_mode": os.environ.get("NAAV_DODO_MODE", "live"),
         "stripe_secret_key": os.environ.get("NAAV_STRIPE_SECRET_KEY", ""),
         "stripe_webhook_secret": os.environ.get("NAAV_STRIPE_WEBHOOK_SECRET", ""),
         "razorpay_key_id": os.environ.get("NAAV_RAZORPAY_KEY_ID", ""),
         "razorpay_key_secret": os.environ.get("NAAV_RAZORPAY_KEY_SECRET", ""),
         "razorpay_webhook_secret": os.environ.get("NAAV_RAZORPAY_WEBHOOK_SECRET", ""),
-        # Email: without SMTP, messages are written to the server log
+        # Email: ZeptoMail's API, or SMTP; without either, messages go to the server log
+        "zeptomail_token": os.environ.get("NAAV_ZEPTOMAIL_TOKEN", ""),
+        "zeptomail_url": os.environ.get(
+            "NAAV_ZEPTOMAIL_URL", "https://api.zeptomail.in/v1.1/email"
+        ),
         "smtp_host": smtp,
         "smtp_port": env_int("NAAV_SMTP_PORT", 587),
         "smtp_user": os.environ.get("NAAV_SMTP_USER", ""),
         "smtp_password": os.environ.get("NAAV_SMTP_PASSWORD", ""),
-        "smtp_from": os.environ.get("NAAV_SMTP_FROM", "Naav <no-reply@localhost>"),
+        "smtp_from": os.environ.get(
+            "NAAV_MAIL_FROM", os.environ.get("NAAV_SMTP_FROM", "Naav <no-reply@localhost>")
+        ),
+        # WhatsApp alerts to the admin through a Whatomate server (an approved template
+        # with one body variable, {{1}}, which carries the alert text).
+        "whatomate_url": os.environ.get("NAAV_WHATOMATE_URL", "").rstrip("/"),
+        "whatomate_key": os.environ.get("NAAV_WHATOMATE_KEY", ""),
+        "whatomate_template": os.environ.get("NAAV_WHATOMATE_TEMPLATE", ""),
+        "admin_whatsapp": os.environ.get("NAAV_ADMIN_WHATSAPP", ""),
         # AI bots: a PC can run its own bot server, reached at https://<name>.<bots_domain>.
         # Needs wildcard DNS for the domain pointing at Naav's HTTPS proxy.
         "bots_domain": os.environ.get("NAAV_BOTS_DOMAIN", "").strip(".").lower(),

@@ -294,7 +294,7 @@ async function refreshMe() {
   $("verifyBanner").classList.toggle("hidden", me.verified || !me.verificationRequired);
 }
 /* ---------- straight to Naav after sign-in ---------- */
-// Signing in opens the person's AI bots: a running bots PC opens at once, a stopped one is started,
+// "Open Naav" opens the person's AI bots: a running bots PC opens at once, a stopped one is started,
 // and with none one is made. Anything that stops it (no bots on this server, no balance) leaves them on the dashboard.
 let launching = false;
 $("openNaav").onclick = (e) => { e.preventDefault(); launchBots(); };

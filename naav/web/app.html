@@ -61,6 +61,15 @@
   </div>
 </div>
 
+<div id="launch" class="auth hidden">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+  <div class="card">
+    <h2 style="margin:0">Opening Naav</h2>
+    <p id="launchMsg" class="dim" style="margin:2px 0 10px">Finding your AI bots…</p>
+    <button id="launchDash" class="ghost">Go to dashboard instead</button>
+  </div>
+</div>
+
 <div id="shell" class="shell hidden">
   <aside>
     <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
@@ -232,7 +241,7 @@ function busy(button, fn) { return async (...a) => { button.disabled = true; try
 /* ---------- auth ---------- */
 const forms = { login: "fLogin", signup: "fSignup", forgot: "fForgot", reset: "fReset" };
 function showAuth(which) {
-  $("shell").classList.add("hidden"); $("auth").classList.remove("hidden");
+  $("shell").classList.add("hidden"); $("launch").classList.add("hidden"); $("auth").classList.remove("hidden"); launching = false;
   Object.entries(forms).forEach(([k, id]) => $(id).classList.toggle("hidden", k !== which));
   $("authTabs").classList.toggle("hidden", !["login", "signup"].includes(which));
   document.querySelectorAll("#authTabs button").forEach((b) => b.classList.toggle("ghost", b.dataset.tab !== which));
@@ -242,8 +251,8 @@ document.querySelectorAll("#authTabs button").forEach((b) => (b.onclick = () => 
 $("toForgot").onclick = (e) => { e.preventDefault(); showAuth("forgot"); };
 document.querySelectorAll(".back").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showAuth("login"); }));
 const fields = (f) => Object.fromEntries(new FormData(f));
-async function enter(t) { token = t; localStorage.setItem("naav_token", t); history.replaceState(null, "", "/app"); await boot(); }
-$("fLogin").onsubmit = async (e) => { e.preventDefault(); try { await enter((await api("POST", "/v1/auth/login", fields(e.target))).token); } catch (err) { $("authMsg").textContent = err.message; } };
+async function enter(t, open) { token = t; localStorage.setItem("naav_token", t); history.replaceState(null, "", "/app"); await boot(open); }
+$("fLogin").onsubmit = async (e) => { e.preventDefault(); try { await enter((await api("POST", "/v1/auth/login", fields(e.target))).token, true); } catch (err) { $("authMsg").textContent = err.message; } };
 $("fSignup").onsubmit = async (e) => {
   e.preventDefault(); const creds = fields(e.target);
   try { const made = await api("POST", "/v1/auth/signup", creds); await enter((await api("POST", "/v1/auth/login", creds)).token); showKey(made.apiKey); }
@@ -274,7 +283,41 @@ async function refreshMe() {
   $("adminLink").classList.toggle("hidden", !me.admin);
   $("verifyBanner").classList.toggle("hidden", me.verified || !me.verificationRequired);
 }
-async function boot() {
+/* ---------- straight to Naav after sign-in ---------- */
+// Signing in opens the person's AI bots: a running bots PC opens at once, a stopped one is started,
+// and with none one is made. Anything that stops it (no bots on this server, no balance) leaves them on the dashboard.
+let launching = false;
+$("launchDash").onclick = () => { launching = false; $("launch").classList.add("hidden"); $("shell").classList.remove("hidden"); };
+async function launchBots() {
+  if (!me.botsAvailable) return false;
+  launching = true;
+  $("shell").classList.add("hidden"); $("auth").classList.add("hidden"); $("launch").classList.remove("hidden");
+  const say = (text) => { $("launchMsg").textContent = text; };
+  const order = { running: 0, starting: 1, creating: 1, stopped: 2 };
+  const started = Date.now();
+  try {
+    while (launching) {
+      const mine = (await api("GET", "/v1/pcs")).pcs.filter((p) => p.bots && p.status in order).sort((a, b) => order[a.status] - order[b.status]);
+      const pc = mine[0];
+      if (pc && pc.status === "running") { say("Signing you in to Naav…"); const link = (await api("POST", `/v1/pcs/${pc.id}/bots`)).url; if (launching) location = link; return true; }
+      if (!pc) {
+        say("Setting up your AI bots. The first start takes a few minutes.");
+        await api("POST", "/v1/pcs", { name: "ai-bots", cpu: Math.min(2, me.limits.maxCpu), memoryGiB: Math.min(4, me.limits.maxMemoryGiB),
+          ttl: Math.min(14400, me.limits.maxTtl), disposable: false, bots: true });
+      } else if (pc.status === "stopped") {
+        say("Starting your AI bots…");
+        await api("POST", `/v1/pcs/${pc.id}/resume`, { ttl: Math.min(14400, me.limits.maxTtl) });
+      } else say(pc.status === "creating" ? "Setting up your AI bots. The first start takes a few minutes." : "Starting your AI bots…");
+      if (Date.now() - started > 20 * 60_000) throw new Error("Your AI bots are taking longer than usual. Open them from the dashboard when they are ready.");
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  } catch (err) {
+    say(err.message); $("launchDash").textContent = "Go to dashboard"; launching = false;
+  }
+  return true;
+}
+
+async function boot(open) {
   if (q.get("plan") && token) { try { await api("POST", "/v1/billing/plan/confirm", { subscriptionId: q.get("subscription_id") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app#billing"); }
   if (q.get("paid") && token) { try { await api("POST", "/v1/billing/verify", { orderId: q.get("paid"), paymentId: q.get("payment_id") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app#billing"); }
   if (q.get("verify")) { try { await api("POST", "/v1/auth/verify", { token: q.get("verify") }); } catch (e) { alert(e.message); } history.replaceState(null, "", "/app"); }
@@ -285,6 +328,7 @@ async function boot() {
   $("pcCpu").innerHTML = opts(me.limits.maxCpu, "CPU"); $("pcMem").innerHTML = opts(me.limits.maxMemoryGiB, "GiB"); $("pcMem").value = Math.min(2, me.limits.maxMemoryGiB); $("pcTypeWrap").classList.toggle("hidden", !me.botsAvailable);
   [...$("pcTtl").options].forEach((o) => (o.disabled = +o.value > me.limits.maxTtl));
   priceHint(); go(location.hash.slice(1) || "pcs");
+  if (open || q.get("open") === "bots") { history.replaceState(null, "", "/app"); await launchBots(); }
 }
 $("resend").onclick = busy($("resend"), async () => { await api("POST", "/v1/auth/resend"); $("resend").textContent = "Sent"; });
 

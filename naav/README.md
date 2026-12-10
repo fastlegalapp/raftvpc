@@ -86,6 +86,12 @@ and opens `https://<name>.<bots domain>/pair#code=…`. The bot app signs that
 browser in; any other visitor of the address has to pair, so the address alone
 is not access.
 
+Signing in (from the home page's Sign in, or the sign-in form) goes straight to
+the AI bots when this server offers them: a running bots PC opens at once, a
+stopped one is started, and with none Naav makes one (2 CPU, 4 GiB, 4 hours).
+`/app` itself still opens the dashboard, and the waiting screen has a button to
+go there instead.
+
 Setup:
 
 1. Wildcard DNS: `*.bots.example.com` → the Naav machine.

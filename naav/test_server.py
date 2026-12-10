@@ -486,7 +486,7 @@ class AiBots(Base):
 class BotsOnServer(Base):
     """Signing in opens the bot app at once: it runs on Naav's server, not in a PC."""
 
-    overrides = {"bots_domain": "bots.test"}
+    overrides = {"bots_domain": "bots.test", "bots_hub": "server"}
 
     def open(self, client):
         for _ in range(100):

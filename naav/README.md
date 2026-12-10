@@ -86,9 +86,11 @@ and opens `https://<name>.<bots domain>/pair#code=…`. The bot app signs that
 browser in; any other visitor of the address has to pair, so the address alone
 is not access.
 
-### Bot app on the Naav server (default)
+### Bot app on the Naav server (optional)
 
-With `NAAV_BOTS_HUB=server` (the default), each person's bot app runs on the
+By default each person's bot app runs in their own PC: signing in opens it,
+starting their bots PC or making one first (2 CPU, 4 GiB). With
+`NAAV_BOTS_HUB=server` instead, each person's bot app runs on the
 Naav server itself, not in a PC, so signing in opens it at once (from the home
 page's Sign in, the sign-in form, or "Open Naav" in the dashboard). Nothing is
 made until then: the first sign-in starts that person's bot app (a few minutes
@@ -106,8 +108,7 @@ keeps the data.
 Needs on the Naav server: Docker with the Compose plugin and git, usable by
 Naav's user (`usermod -aG docker naav`; `naav.service` already points
 `NAAV_HUB_DIR` at `/var/lib/naav/hubs`), and memory for the bot apps (plan on about 0.5–1 GB each while
-running). Set `NAAV_BOTS_HUB=pc` to keep the older way, where the bot app runs
-inside a PC.
+running).
 
 Setup:
 
@@ -138,7 +139,7 @@ naav.example.com {
 | --- | --- | --- |
 | `NAAV_BOTS_DOMAIN` | empty (feature off) | parent domain of the bot addresses |
 | `NAAV_BOTS_REPO` / `NAAV_BOTS_REF` | our fork / `main` | source of the bot server's Compose files |
-| `NAAV_BOTS_HUB` | `server` | where each person's bot app runs: `server` or `pc` |
+| `NAAV_BOTS_HUB` | `pc` | where each person's bot app runs: `pc` (their own PC) or `server` |
 | `NAAV_HUB_DIR` / `NAAV_HUB_PORT_BASE` | `naav/hubs` / `9400` | bot app settings folder and first port |
 | `NAAV_BOTS_IMAGE` | `ghcr.io/milind-soni/openmausbot:latest` | base image of the bot server |
 

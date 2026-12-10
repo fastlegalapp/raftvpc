@@ -111,9 +111,9 @@ def load():
         ),
         "bots_ref": os.environ.get("NAAV_BOTS_REF", "main"),
         "bots_image": os.environ.get("NAAV_BOTS_IMAGE", "ghcr.io/milind-soni/openmausbot:latest"),
-        # Where each person's bot app runs: "server" (a small stack on this server, so it opens
-        # at sign-in and its bots get PCs only when they need one) or "pc" (inside a PC).
-        "bots_hub": os.environ.get("NAAV_BOTS_HUB", "server"),
+        # Where each person's bot app runs: "pc" (inside the person's own PC, the default)
+        # or "server" (a small Docker stack on this server; README, "Bot app on the Naav server").
+        "bots_hub": os.environ.get("NAAV_BOTS_HUB", "pc"),
         "hub_dir": os.environ.get("NAAV_HUB_DIR", str(HERE / "hubs")),
         "hub_port_base": env_int("NAAV_HUB_PORT_BASE", 9400),
         # Desktop

@@ -249,7 +249,12 @@ Every Naav answers the Boat-style API at `/api/v1`, so this Naav can make PCs th
 
 People see an ordinary Naav PC; the desktop link opens on the server that runs it.
 **Turn off** stops new PCs going to a server; **Remove** works once no PCs run there.
-PCs with AI bots always run on this server.
+PCs with AI bots go to this server or the other servers, never to boat.dev yet. Their
+bot app is reached at its usual address here (`https://<name>.<bots domain>`): this
+Naav relays it through the other server's `/api/v1/sandboxes/{id}/web`, which takes
+only its owner's key. The other server needs this same Naav version; it needs no bots
+domain of its own. The PC and its bots stay on that server for good: stopping and
+starting it keeps everything.
 
 ## Payments
 

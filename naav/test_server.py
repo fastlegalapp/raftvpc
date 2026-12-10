@@ -1093,6 +1093,8 @@ class BoatKeyInDashboard(Base):
 class OtherServer(Base):
     """A second Naav server gives PCs through its /api/v1, with a key an admin adds here."""
 
+    overrides = {"bots_domain": "bots.test"}
+
     @classmethod
     def setUpClass(cls):
         cls.remote_tmp = tempfile.TemporaryDirectory()
@@ -1160,3 +1162,61 @@ class OtherServer(Base):
         )
         view = admin.request("DELETE", f"/v1/admin/servers/{server_id}")
         self.assertEqual((view["servers"], view["mode"]), ([], "auto"))
+
+    def test_ai_bots_pc_on_another_server(self):
+        admin = self.login("root@example.com")
+        server_id = admin.request(
+            "POST",
+            "/v1/admin/servers",
+            {"name": "Pune", "url": self.remote_url, "apiKey": self.remote_key},
+        )["servers"][0]["id"]
+        admin.request("POST", "/v1/admin/placement", {"mode": server_id})
+        try:
+            bea = self.user("srv-bea@example.com")
+            pc = bea.request("POST", "/v1/pcs", {"bots": True})
+            for _ in range(200):
+                pc = bea.get_pc(pc["id"])
+                if pc["status"] != "creating":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(pc["status"], "running")
+            handle = self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])[
+                "handle"
+            ]
+            self.assertTrue(handle.startswith(server_id + ":bx_"))
+            link = bea.request("POST", f"/v1/pcs/{pc['id']}/bots")["url"]
+            host = pc["botsUrl"].removeprefix("https://")
+            self.assertRegex(link, rf"^https://{re.escape(host)}/pair#code=[A-Z0-9-]+$")
+            # The bots address here reaches the PC's web app over there, with its own Host.
+            request = urllib.request.Request(self.url + "/pair", headers={"Host": host})
+            with urllib.request.urlopen(request) as response:
+                self.assertIn(host.encode(), response.read())
+            # The relay there takes only its owner's key and a real host name.
+            bx = handle.split(":")[1]
+            for headers in (
+                {"X-Naav-Host": host},
+                {"Authorization": f"Bearer {self.remote_key}", "X-Naav-Host": "a b"},
+            ):
+                request = urllib.request.Request(
+                    f"{self.remote_url}/api/v1/sandboxes/{bx}/web/", headers=headers
+                )
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(request)
+            # Stopped and started again, the same PC comes back with its bots.
+            self.assertEqual(bea.stop(pc["id"])["status"], "stopped")
+            bea.resume(pc["id"], ttl=600)
+            for _ in range(200):
+                if bea.get_pc(pc["id"])["status"] == "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(bea.get_pc(pc["id"])["status"], "running")
+            self.assertEqual(
+                self.service.store.one("SELECT handle FROM pcs WHERE id = ?", pc["id"])["handle"],
+                handle,
+            )
+            self.assertIn("pair#code=", bea.request("POST", f"/v1/pcs/{pc['id']}/bots")["url"])
+            bea.delete_pc(pc["id"])
+        finally:
+            admin.request("POST", "/v1/admin/placement", {"mode": "auto"})
+            for row in self.service.store.all("SELECT id FROM servers"):
+                admin.request("DELETE", f"/v1/admin/servers/{row['id']}")

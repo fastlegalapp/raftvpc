@@ -8,6 +8,7 @@ import html
 import json
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -17,8 +18,8 @@ from urllib.parse import parse_qs, urlparse
 from . import config as settings
 from . import payments
 from .backends import MockBackend, RaftBackend
-from .cloud import Overflow, Remotes, placement
-from .boat import Boat
+from .cloud import Overflow, Remotes, placement, remote_id
+from .boat import SANDBOX, Boat
 from .config import HERE, VERSION
 from .desktop import STARTING_PAGE, Desktops, pipe
 from .errors import ApiError
@@ -79,6 +80,9 @@ ROUTES = [
     ("DELETE", r"/v1/admin/servers/(?P<server>srv_[0-9a-f]+)", "admin_server_delete"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), name) for m, p, name in ROUTES]
+# Another Naav's AI bots on a PC here: its web edge, through this API (relay_remote).
+PC_WEB = re.compile(rf"^/api/v1/sandboxes/{SANDBOX}/web(?P<rest>/.*)?$")
+HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 PUBLIC = {"pricing", "signup", "login", "verify", "forgot", "reset", "webhook", "tls_allowed"}
 CREATED = {"signup", "key_create", "pc_create", "order_create"}
 PAGES = {"/": "landing.html", "/app": "app.html", "/docs": "docs.html"}
@@ -165,6 +169,9 @@ class Handler(BaseHTTPRequestHandler):
         desktop = DESKTOP.match(url.path)
         if desktop:
             return self.proxy_desktop(desktop.group(1), desktop.group(2) or "/", url.query)
+        web = PC_WEB.match(url.path)
+        if web:
+            return self.proxy_pc_web(web.group("sandbox"), web.group("rest") or "/", url.query)
         if url.path.startswith("/api/v1/"):
             return self.boat_dispatch(method, url)
         try:
@@ -237,6 +244,12 @@ class Handler(BaseHTTPRequestHandler):
         if not row:
             body = b"<p>No running AI bots here. Open them by signing in to Naav.</p>"
             return self.respond(404, body, "text/html; charset=utf-8")
+        if remote_id(row["handle"]):
+            try:
+                target = self.service.backend.web_endpoint(row["handle"])
+            except ApiError as error:
+                return self.respond(error.status, error.message.encode(), "text/plain")
+            return self.relay_remote(target, host)
         tunnels = self.service.bots_tunnels
         try:
             tunnels.ensure(row["id"], row["handle"])
@@ -248,17 +261,26 @@ class Handler(BaseHTTPRequestHandler):
         port = tunnels.sessions[row["id"]]["port"]
         self.relay(port, keep_headers=True)
 
-    def relay(self, port, keep_headers=False):
-        """Send this request to 127.0.0.1:port and pipe the two connections together."""
-        try:
-            upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
-        except OSError:
-            return self.respond(502, b"not reachable", "text/plain")
+    def relay(self, port, keep_headers=False, *, path=None, host=None, upstream=None, extra=()):
+        """Send this request to 127.0.0.1:port (or an open `upstream`) and pipe the two
+        connections together.
+
+        `host` replaces the Host header (and moves any X-Naav-Authorization back into
+        Authorization: the bot app's own, carried past another Naav); `extra` adds headers.
+        """
+        if upstream is None:
+            try:
+                upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
+            except OSError:
+                return self.respond(502, b"not reachable", "text/plain")
         upstream.settimeout(None)
-        lines = [f"{self.command} {self.path} HTTP/1.1"]
+        lines = [f"{self.command} {path or self.path} HTTP/1.1"]
         upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
+        carried = self.headers.get("X-Naav-Authorization")
         for name, value in self.headers.items():
             lowered = name.lower()
+            if lowered.startswith("x-naav-"):
+                continue  # only Naav sets these
             if not keep_headers:
                 if lowered in ("cookie", "authorization", "x-forwarded-for"):
                     continue  # Naav credentials never reach the guest
@@ -266,19 +288,79 @@ class Handler(BaseHTTPRequestHandler):
                     value = f"127.0.0.1:{port}"
                 if lowered == "origin":
                     value = f"http://127.0.0.1:{port}"
+            if host is not None and lowered in ("host", "authorization"):
+                continue
             if lowered == "connection" and not upgrade:
                 continue
             lines.append(f"{name}: {value}")
+        if host is not None:
+            lines.append(f"Host: {host}")
+            if carried:
+                lines.append(f"Authorization: {carried}")
+        lines.extend(f"{name}: {value}" for name, value in extra)
         if not upgrade:
             lines.append("Connection: close")
-        upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
-        length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            upstream.sendall(self.rfile.read(length))
+        try:
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                upstream.sendall(self.rfile.read(length))
+        except OSError:
+            upstream.close()
+            return self.respond(502, b"not reachable", "text/plain")
         self.wfile.flush()
         self.close_connection = True
         pipe(self.connection, upstream)
         upstream.close()
+
+    def relay_remote(self, target, host):
+        """A bots PC on another Naav server: through that server's API, which relays to
+        the PC's web edge. The bot app's own Authorization rides in X-Naav-Authorization."""
+        url = urlparse(target["url"])
+        try:
+            upstream = socket.create_connection(
+                (url.hostname, url.port or (443 if url.scheme == "https" else 80)), timeout=10
+            )
+            if url.scheme == "https":
+                upstream = ssl.create_default_context().wrap_socket(
+                    upstream, server_hostname=url.hostname
+                )
+        except OSError:
+            return self.respond(
+                502, b"the server running these AI bots is not reachable", "text/plain"
+            )
+        extra = [("Authorization", f"Bearer {target['key']}"), ("X-Naav-Host", host)]
+        mine = self.headers.get("Authorization")
+        if mine:
+            extra.append(("X-Naav-Authorization", mine))
+        return self.relay(
+            None, keep_headers=True, path=url.path + self.path, host=url.netloc,
+            upstream=upstream, extra=extra,
+        )  # fmt: skip
+
+    def proxy_pc_web(self, sandbox, rest, query):
+        """For another Naav that runs AI bots on a PC here: its owner's key reaches the
+        PC's web edge, as the browser's request, for the bots address it names."""
+        try:
+            user = self.service.authenticate(self.headers.get("Authorization"))
+            row = self.boat.sandbox(user, sandbox)
+            if row["status"] != "running":
+                raise ApiError(409, "not_ready", "the PC is not running")
+            host = (self.headers.get("X-Naav-Host") or "").lower()
+            if not HOSTNAME.fullmatch(host):
+                raise ApiError(400, "bad_request", "X-Naav-Host must name the bots address")
+            tunnels = self.service.bots_tunnels
+            tunnels.ensure(row["id"], row["handle"])
+        except ApiError as error:
+            self.close_connection = True
+            body = {"error": {"code": error.code, "message": error.message}}
+            return self.send_json(error.status, body)
+        if not tunnels.wait(row["id"], 20):
+            tunnels.close(row["id"])
+            return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8")
+        port = tunnels.sessions[row["id"]]["port"]
+        path = rest + (f"?{query}" if query else "")
+        self.relay(port, keep_headers=True, path=path, host=host)
 
     def proxy_desktop(self, token, path, query):
         state, detail = self.service.desktops.resolve(token)

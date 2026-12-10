@@ -864,6 +864,7 @@ class Service:
         config = self.config
         self.guest.set_up_bots(
             handle,
+            remote=bool(remote_id(handle)),
             repo=config["bots_repo"],
             ref=config["bots_ref"],
             image=config["bots_image"],

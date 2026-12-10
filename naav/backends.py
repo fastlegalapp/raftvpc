@@ -197,6 +197,8 @@ class MockBackend:
     def guest(self, box, command):
         """Fake the agent helpers from guest.py so the Boat API can be tested."""
         ok = {"exitCode": 0, "stderr": ""}
+        if command[:1] == ["timeout"] and command[6:8] == ["bash", "-c"]:
+            command = command[6:]  # a root command through the Boat API (boat.py)
         if command[:2] == ["bash", "-c"] and "naav-ready" in command[2]:
             box["agent"] = True
             return {**ok, "stdout": "naav-ready\n"}
@@ -212,6 +214,8 @@ class MockBackend:
         if command[:2] == ["bash", "-c"] and "naav-bots-ready" in command[2]:
             box["bots"] = True
             return {**ok, "stdout": "naav-bots-ready\n"}
+        if command[:2] == ["bash", "-c"] and "naav-bots.exit" in command[2] and box.get("bots"):
+            return {**ok, "stdout": "0\nnaav-bots-ready\n"}
         if command[:2] == ["bash", "-c"] and "openmausbot pair" in command[2]:
             if not box.get("bots"):
                 return {"exitCode": 1, "stdout": "", "stderr": "no such service: omb"}

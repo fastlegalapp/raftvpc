@@ -17,8 +17,12 @@ Bootstrapping is idempotent and runs after every create and resume, because
 import json
 import re
 import shlex
+import time
 
 from .errors import ApiError
+
+BOTS_LOG = "/var/log/naav-bots.log"
+BOTS_DONE = "/var/lib/naav-bots.exit"
 
 USER = "developer"
 HOME = "/home/user"  # a link to /home/developer; clients assume /home/user
@@ -207,10 +211,38 @@ class Guest:
                 502, "start_failed", (result["stderr"] or "could not start").strip()[-300:]
             )
 
-    def set_up_bots(self, handle, **settings):
-        result = self.backend.exec(handle, ["bash", "-c", hub_script(**settings)], timeout=1800)
-        if result["exitCode"] != 0 or "naav-bots-ready" not in result["stdout"]:
-            detail = (result["stderr"] or result["stdout"]).strip()[-400:]
+    def set_up_bots(self, handle, *, remote=False, poll=10, limit=1800, **settings):
+        script = hub_script(**settings)
+        if not remote:
+            result = self.backend.exec(handle, ["bash", "-c", script], timeout=limit)
+            out, err, code = result["stdout"], result["stderr"], result["exitCode"]
+        else:
+            # Another server's API runs one command for 10 minutes at most: run the setup in
+            # the background there and look at it until it is done.
+            job = f"({script}) > {BOTS_LOG} 2>&1; echo $? > {BOTS_DONE}"
+            start = (
+                f"rm -f {BOTS_DONE}; systemctl reset-failed naav-bots-setup 2>/dev/null; "
+                f"systemd-run --quiet --collect --unit naav-bots-setup bash -c {shlex.quote(job)}"
+            )
+            result = self.backend.exec(handle, ["bash", "-c", start], timeout=60)
+            if result["exitCode"] != 0:
+                detail = (result["stderr"] or result["stdout"]).strip()[-400:]
+                raise ApiError(502, "bots_setup_failed", f"AI bots setup did not start: {detail}")
+            look = (
+                f"cat {BOTS_DONE} 2>/dev/null || echo running; tail -c 2000 {BOTS_LOG} 2>/dev/null"
+            )
+            deadline = time.monotonic() + limit
+            while True:
+                result = self.backend.exec(handle, ["bash", "-c", look], timeout=60)
+                first, _, out = result["stdout"].partition("\n")
+                if first.strip() != "running":
+                    code, err = int(first) if first.strip().isdigit() else 1, ""
+                    break
+                if time.monotonic() > deadline:
+                    raise ApiError(504, "bots_setup_failed", "AI bots setup took too long")
+                time.sleep(poll)
+        if code != 0 or "naav-bots-ready" not in out:
+            detail = (err or out).strip()[-400:]
             raise ApiError(502, "bots_setup_failed", f"AI bots setup failed: {detail}")
 
     def pairing_code(self, handle):

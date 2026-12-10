@@ -537,7 +537,7 @@ function renderPlacement(w) {
     : "Not connected. PCs run only on Naav's servers.";
   $("boatKeyRemove").classList.toggle("hidden", w.boatKeyFrom !== "dashboard");
   $("placeNote").innerHTML = (w.boatReady ? "" : "Add a boat.dev API key above to use boat.dev. ")
-    + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on this server${w.servers.map((x) => `, ${x.pcs} on ${esc(x.name)}`).join("")}, ${w.pcs.boat} on boat.dev. AI bots PCs always run on this server.`;
+    + `Now: ${w.pcs.local} ${w.pcs.local === 1 ? "PC" : "PCs"} on this server${w.servers.map((x) => `, ${x.pcs} on ${esc(x.name)}`).join("")}, ${w.pcs.boat} on boat.dev. AI bots PCs run here or on your other servers, not on boat.dev.`;
 }
 async function saveBoatKey(key) {
   const b = $("boatKeySave"); b.disabled = true;

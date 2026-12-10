@@ -338,7 +338,15 @@ class BoatBackend:
         raise ApiError(400, "bad_request", f"a {self.label} PC opens its desktop by link")
 
     def forward(self, handle, remote, port):
-        raise ApiError(400, "bad_request", "AI bots run only on Naav's own servers")
+        raise ApiError(400, "bad_request", f"a {self.label} PC is reached through its API")
+
+    def web_endpoint(self, handle):
+        """Where the PC's AI bots web app is reached: another Naav relays it at
+        /sandboxes/{id}/web with this key. boat.dev has no such relay yet."""
+        if self.prefix == PREFIX:
+            raise ApiError(400, "bad_request", "AI bots do not run on boat.dev PCs yet")
+        key = self.key() if callable(self.key) else self.key
+        return {"url": self.api + self.path(handle, "/web"), "key": key}
 
 
 MODES = ("auto", "local", "boat")  # or a server id: where new PCs go, chosen by admins
@@ -390,7 +398,14 @@ class Overflow:
     def create(self, *, kind=None, **kwargs):
         mode, limit = self.placement()
         ready = [e for e in self.remotes() if e["enabled"]]
-        if kind == "bots" or mode == "local" or not ready:
+        if kind == "bots":
+            # AI bots run on this server or another Naav server, never on boat.dev yet.
+            ready = [e for e in ready if e["id"] != "boat"]
+            if mode == "boat" or (
+                mode != "local" and mode != "auto" and not any(e["id"] == mode for e in ready)
+            ):
+                mode = "auto"
+        if mode == "local" or not ready:
             return self.local.create(**kwargs)
         if mode != "auto":
             entry = next((e for e in ready if e["id"] == mode), None)
@@ -441,6 +456,9 @@ class Overflow:
 
     def forward(self, handle, remote, port):
         return self.pick(handle).forward(handle, remote, port)
+
+    def web_endpoint(self, handle):
+        return self.pick(handle).web_endpoint(handle)
 
     def desktop(self, handle, port):
         return self.pick(handle).desktop(handle, port)

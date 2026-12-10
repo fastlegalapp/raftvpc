@@ -3,102 +3,198 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Naav — cloud Linux PCs for people and bots</title>
+<title>Naav — your own PC in the cloud, with AI bots</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&family=Instrument+Serif:ital@0;1&display=swap">
 <link rel="stylesheet" href="/static/style.css">
 <style>
-  header, section, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-  header { display: flex; align-items: center; justify-content: space-between; height: 72px; }
-  nav { display: flex; gap: 22px; align-items: center; }
-  nav a { color: var(--dim); }
-  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding: 56px 24px 72px; }
-  .hero h1 { font-size: 46px; margin: 0 0 18px; letter-spacing: -.02em; }
-  .hero p { font-size: 18px; color: var(--dim); margin: 0 0 28px; max-width: 480px; }
-  .term { background: #0a0d11; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 20px 60px #0008; }
-  .term .bar { display: flex; gap: 7px; padding: 11px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  .term .bar i { width: 11px; height: 11px; border-radius: 50%; background: #333b47; display: block; }
-  .term pre { border: 0; border-radius: 0; padding: 18px; font-size: 13px; line-height: 1.7; }
-  .c { color: #6b7686; } .g { color: var(--ok); } .y { color: var(--warn); }
-  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding-bottom: 72px; }
-  .features div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
-  .features h3 { margin: 0 0 8px; font-size: 16px; }
-  .features p { margin: 0; color: var(--dim); font-size: 14.5px; }
-  h2.section { font-size: 28px; margin: 0 0 22px; }
-  .pricing { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding-bottom: 20px; }
-  .plan { display: flex; flex-direction: column; }
-  .plan ul { flex: 1; }
-  .plan .tag { font-size: 11.5px; color: var(--accent); border: 1px solid var(--accent); border-radius: 99px; padding: 1px 8px; font-weight: 600; }
-  .fine { color: var(--dim); font-size: 13.5px; padding-bottom: 80px; }
-  .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
-  .plan.hot { border-color: var(--accent); }
-  .plan .price { font-size: 30px; font-weight: 700; margin: 8px 0 2px; }
-  .plan ul { padding-left: 18px; color: var(--dim); margin: 14px 0 0; }
-  footer { color: var(--dim); font-size: 13.5px; padding: 28px 24px 40px; border-top: 1px solid var(--line); }
-  @media (max-width: 860px) { nav a:not(.btn), nav .btn:last-child { display: none; } .hero, .features, .pricing { grid-template-columns: 1fr; } .hero h1 { font-size: 36px; } }
+  .col { max-width: 576px; margin: 0 auto; padding: 0 20px; }
+  .wide { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding-top: 20px; }
+  header nav { display: flex; gap: 18px; align-items: center; font-size: 14px; }
+  header nav a:not(.btn) { color: var(--dim); text-decoration: none; }
+  header nav a:not(.btn):hover { color: var(--text); }
+  .hero { padding-top: 130px; padding-bottom: 40px; }
+  h1.display { font-size: 44px; line-height: 1.12; margin: 0; }
+  h2.display { font-family: var(--serif); font-weight: 400; font-size: 32px; line-height: 1.2; margin: 0; }
+  .lede { margin: 22px 0 0; font-size: 16.5px; color: var(--body); }
+  .cta { display: flex; gap: 12px; margin-top: 26px; flex-wrap: wrap; }
+  .cta .btn { height: 42px; padding: 0 18px; font-size: 15px; font-weight: 400; }
+  .badge-at { position: absolute; top: -4px; left: calc(100% + 10px); transform: rotate(6deg); color: #16a34a; }
+  .note { margin-top: 18px; font-size: 13.5px; color: var(--dim); }
+  .stage { margin-top: 56px; display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; }
+  .panel { background: #fff; border: 1px solid var(--line-soft); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; }
+  .panel .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .panel .ico { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line-soft); display: inline-flex; align-items: center; justify-content: center; color: var(--dim); }
+  .panel .meta { font-size: 11px; color: var(--faint); }
+  .panel footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+  .panel footer b { font-family: var(--serif); font-weight: 400; font-size: 24px; display: block; line-height: 1.1; }
+  .panel footer span { font-size: 12px; color: var(--dim); }
+  .term { background: #171717; border-radius: 12px; overflow: hidden; }
+  .term .bar { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid #262626; }
+  .term .bar i { width: 10px; height: 10px; border-radius: 50%; background: #404040; display: block; }
+  .term pre { background: transparent; border: 0; border-radius: 0; padding: 14px 16px; font-size: 12.5px; line-height: 1.7; color: #e5e5e5; }
+  .c { color: #8a8a8a; } .g { color: #6ee7b7; } .y { color: #fde68a; }
+  .chat { display: grid; gap: 8px; font-size: 13.5px; }
+  .chat p { margin: 0; padding: 8px 11px; border-radius: 12px; max-width: 88%; }
+  .chat .me { background: var(--ink-soft); color: #fff; justify-self: end; border-bottom-right-radius: 4px; }
+  .chat .bot { background: var(--panel2); border: 1px solid var(--line-soft); color: var(--body); border-bottom-left-radius: 4px; }
+  .chat .who { font-size: 11px; color: var(--faint); margin-bottom: 2px; }
+  section.block { margin-top: 120px; }
+  .kicker { display: inline-block; transform: rotate(-3deg); color: var(--dim); margin-bottom: 14px; }
+  .features { margin-top: 36px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .features div { background: #fff; border: 1px solid var(--line-soft); border-radius: 16px; padding: 16px; }
+  .features h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+  .features p { margin: 0; color: var(--dim); font-size: 14px; }
+  .pricing { margin-top: 36px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .plan { background: #fff; border: 1px solid var(--line-soft); border-radius: 16px; padding: 18px; display: flex; flex-direction: column; }
+  .plan.hot { border-color: var(--text); }
+  .plan .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; }
+  .plan .price { font-family: var(--serif); font-size: 38px; line-height: 1; margin: 16px 0 4px; }
+  .plan .price span { font-family: var(--sans); font-size: 14px; color: var(--dim); }
+  .plan ul { list-style: none; padding: 0; margin: 16px 0 0; color: var(--body); font-size: 13.5px; display: grid; gap: 7px; flex: 1; }
+  .plan li::before { content: "✓"; color: var(--faint); margin-right: 8px; }
+  .plan .btn { margin-top: 18px; width: 100%; }
+  .fine { color: var(--dim); font-size: 13px; margin-top: 16px; max-width: 720px; }
+  .faq { margin-top: 28px; border-top: 1px solid var(--line-soft); }
+  .faq details { border-bottom: 1px solid var(--line-soft); padding: 14px 0; }
+  .faq summary { cursor: pointer; font-weight: 500; list-style: none; display: flex; justify-content: space-between; }
+  .faq summary::after { content: "+"; color: var(--faint); }
+  .faq details[open] summary::after { content: "–"; }
+  .faq p { margin: 10px 0 0; color: var(--body); font-size: 14.5px; }
+  .site-foot { margin-top: 120px; border-top: 1px solid var(--line-soft); padding: 28px 0 44px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; font-size: 13.5px; color: var(--dim); }
+  .site-foot .line { font-family: var(--serif); font-size: 22px; color: var(--text); }
+  .site-foot nav { display: flex; gap: 18px; }
+  .site-foot nav a { color: var(--dim); text-decoration: none; }
+  @media (max-width: 860px) {
+    header nav a.hide-m { display: none; }
+    .hero { padding-top: 72px; } h1.display { font-size: 36px; }
+    .cta .btn { width: 100%; }
+    .stage, .features, .pricing { grid-template-columns: 1fr; }
+    section.block { margin-top: 88px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
-  <nav><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="/docs">API docs</a><a class="btn ghost" href="/app?open=bots">Sign in</a><a class="btn" href="/app?signup=1">Start free</a></nav>
-</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs><filter id="rough"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="11" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="1.5" xChannelSelector="R" yChannelSelector="G"/></filter></defs>
+</svg>
 
-<section class="hero">
-  <div>
-    <h1>A Linux PC in the cloud, in one API call.</h1>
-    <p>Naav gives people and bots their own Linux machines: a shell, Docker, files, background jobs and a full desktop in the browser. Pay only while it runs.</p>
-    <div class="row"><a class="btn" href="/app?signup=1" id="cta">Start free</a><a class="btn ghost" href="/docs">Read the API</a></div>
+<div class="col">
+  <header>
+    <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M4 19h24l-4 6H8z" fill="#0d9488"/><path d="M16 4v13M16 5l8 11h-8" stroke="#171717" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+    <nav><a class="hide-m" href="#features">Features</a><a class="hide-m" href="#pricing">Pricing</a><a class="hide-m" href="/docs">API</a><a class="btn ghost small" href="/app?open=bots">Sign in</a></nav>
+  </header>
+
+  <div class="hero">
+    <h1 class="display">Your own PC in the cloud, with
+      <span class="mark" style="position:relative">AI bots<svg viewBox="0 0 140 14" preserveAspectRatio="none"><path d="M2,6 Q5.5,3 9,6 T17,6 T25,6 T33,6 T41,6 T49,6 T57,6 T65,6 T73,6 T81,6 T89,6 T97,6 T105,6 T113,6 T121,6 T129,6 T137,6" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none" filter="url(#rough)"/></svg><span class="tag badge-at" id="freeTag">Free</span></span>
+    </h1>
+    <p class="lede">Sign in and your bots are there, on a Linux PC that is yours: a shell, Docker, files, background jobs and a full desktop in the browser. Bring your own AI account. Pay only while it runs.</p>
+    <div class="cta">
+      <a class="btn lift" href="/app?signup=1" id="cta">Start free <span class="arrow">→</span></a>
+      <a class="btn ghost" href="/app?open=bots">Sign in to Naav</a>
+    </div>
+    <p class="note">Already have an account? Signing in opens your bots straight away.</p>
   </div>
-  <div class="term">
-    <div class="bar"><i></i><i></i><i></i></div>
-<pre><span class="c"># create a PC for your bot</span>
-$ curl -X POST https://naav.example/v1/pcs \
+</div>
+
+<div class="wide">
+  <div class="stage">
+    <article class="panel">
+      <div class="top"><span class="ico">❯</span><span class="meta">One API call</span></div>
+      <div class="term"><div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="c"># a PC for your bot</span>
+$ curl -X POST https://naavbot.com/v1/pcs \
     -H "Authorization: Bearer nv_live_…" \
     -d '{"cpu":2,"memoryGiB":4,"ttl":3600}'
 <span class="g">{"id":"pc_7f3a…","status":"running"}</span>
 
-<span class="c"># run anything on it</span>
 $ curl -X POST …/v1/pcs/pc_7f3a…/exec \
     -d '{"command":"docker run hello-world"}'
-<span class="y">Hello from Docker!</span></pre>
+<span class="y">Hello from Docker!</span></pre></div>
+      <footer><b>Real VMs</b><span>Own kernel, Debian, Docker, Node, Python, Chromium</span></footer>
+    </article>
+    <article class="panel">
+      <div class="top"><span class="ico">✦</span><span class="meta">Your bots, on your PC</span></div>
+      <div class="chat">
+        <div><div class="who">You</div><p class="me">Check the sales sheet and email me a summary by 9.</p></div>
+        <div><div class="who">Chief of Staff</div><p class="bot">On it. I'll open the sheet on our PC, write the summary and send it before 9.</p></div>
+        <div><div class="who">Researcher</div><p class="bot">I'll add last month's numbers for comparison.</p></div>
+      </div>
+      <footer><b>A team of bots</b><span>Each one works on a computer it can see and drive</span></footer>
+    </article>
   </div>
-</section>
+</div>
 
-<section id="features" class="features">
-  <div><h3>Real VMs, not toys</h3><p>Each PC is a KVM virtual machine with its own kernel, Debian 13, Docker, Node, Python, Chromium and build tools ready.</p></div>
-  <div><h3>AI bots built in</h3><p>Create a PC with AI bots: your own team of bots in the browser, each with its own cloud computer it sees and drives. Bring your own AI account.</p></div>
-  <div><h3>Desktop in the browser</h3><p>Open the full graphical desktop of any PC in one click, through a private, signed-in tunnel.</p></div>
-  <div><h3>Keep or throw away</h3><p>Stop a PC and keep its disk for later, or make it throwaway and it disappears when time runs out.</p></div>
-  <div><h3>Files and jobs</h3><p>Upload and download files, start long jobs in the background, read their logs after they finish.</p></div>
-  <div><h3>Plans or pay as you go</h3><p>A monthly plan with computer-hours, or prepaid credit charged by the minute while a PC runs. Stopped PCs cost nothing.</p></div>
-</section>
+<div class="col">
+  <section class="block" id="features">
+    <span class="tag kicker">why Naav</span>
+    <h2 class="display">Everything a bot needs. <span class="mark">Nothing<svg viewBox="0 0 140 14" preserveAspectRatio="none"><path d="M2,6 Q5.5,3 9,6 T17,6 T25,6 T33,6 T41,6 T49,6 T57,6 T65,6 T73,6 T81,6 T89,6 T97,6 T105,6 T113,6 T121,6 T129,6 T137,6" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none" filter="url(#rough)"/></svg></span> to set up.</h2>
+    <p class="lede">A real computer per person, ready in a minute. Keep it when you stop, or make it throwaway.</p>
+  </section>
+</div>
+<div class="wide">
+  <div class="features">
+    <div><h3>AI bots built in</h3><p>Your own team of bots in the browser and on your phone, each with a computer it sees and drives.</p></div>
+    <div><h3>Desktop in the browser</h3><p>Open the full desktop of any PC in one click, through a private, signed-in link.</p></div>
+    <div><h3>Keep or throw away</h3><p>Stop a PC and keep its disk for later, or let a throwaway one disappear when time runs out.</p></div>
+    <div><h3>Files and jobs</h3><p>Upload and download files, start long jobs in the background and read their logs later.</p></div>
+    <div><h3>An API for everything</h3><p>Create, run, copy files and open desktops from your own code, with a Boat-compatible API.</p></div>
+    <div><h3>Plans or pay as you go</h3><p>A monthly plan with computer-hours, or credit charged by the minute. Stopped PCs cost nothing.</p></div>
+  </div>
+</div>
 
-<section id="pricing">
-  <h2 class="section">Pricing</h2>
+<div class="col">
+  <section class="block" id="pricing">
+    <span class="tag kicker">pricing</span>
+    <h2 class="display">Simple prices, by the minute.</h2>
+    <p class="lede">A computer-hour is one hour of a 2 CPU · 4 GiB PC. AI usage is not included: you connect your own AI account.</p>
+  </section>
+</div>
+<div class="wide">
   <div class="pricing" id="planCards">
-    <div class="plan"><b>Pay as you go</b><div class="price" id="paygPrice">–</div><div class="dim" id="paygSpec">per hour, 2 CPU · 4 GiB</div>
-      <ul><li>Prepaid credit, charged by the minute</li><li>Stopped PCs cost nothing</li><li id="bonusLine">Welcome credit on signup</li></ul></div>
+    <div class="plan"><div class="head">Pay as you go</div><div class="price" id="paygPrice">–</div><div class="dim" style="font-size:13px" id="paygSpec">per hour, 2 CPU · 4 GiB</div>
+      <ul><li>Prepaid credit, charged by the minute</li><li>Stopped PCs cost nothing</li><li id="bonusLine">Welcome credit on signup</li></ul>
+      <a class="btn ghost" href="/app?signup=1">Start free</a></div>
   </div>
-  <p class="fine">Prices in US dollars. A computer-hour is one hour of a 2 CPU · 4 GiB PC: 1 CPU · 2 GiB counts half, 4 CPU · 8 GiB counts two.
-  Allowances reset on the 1st of each month (UTC). AI model usage is not included: you connect your own AI account or key. Monthly plans, cancel any time.</p>
-</section>
+  <p class="fine">Prices in US dollars. 1 CPU · 2 GiB counts half an hour, 4 CPU · 8 GiB counts two. Allowances reset on the 1st of each month (UTC). Cancel a plan any time.</p>
+</div>
 
-<footer>Naav runs on <a href="https://github.com/Microck/raft">Raft</a>, open-source self-hosted Linux workspaces. Prices are set by this server's operator.</footer>
+<div class="col">
+  <section class="block">
+    <span class="tag kicker">questions</span>
+    <h2 class="display">Good to know</h2>
+    <div class="faq">
+      <details><summary>What happens when I sign in?</summary><p>Naav opens your bots right away. The first time, it sets up your own PC for them, which takes a few minutes.</p></details>
+      <details><summary>Do I pay for the AI?</summary><p>No. You sign in to your own AI provider (Claude, ChatGPT and others) inside Naav. Naav charges only for the PC while it runs.</p></details>
+      <details><summary>What if I stop my PC?</summary><p>Its disk is kept and you pay nothing while it is stopped. Start it again and everything is where you left it.</p></details>
+      <details><summary>Can my own code use it?</summary><p>Yes. Make an API key in the dashboard and use the <a href="/docs">API</a> to create PCs, run commands and move files.</p></details>
+    </div>
+  </section>
+
+  <footer class="site-foot">
+    <div><div class="line">Naav</div>Cloud PCs for people and their bots.</div>
+    <nav><a href="/docs">API docs</a><a href="/app">Dashboard</a><a href="#pricing">Pricing</a></nav>
+  </footer>
+</div>
 <script>
 fetch("/v1/pricing").then((r) => r.json()).then((p) => {
-  if (!p.billing) { document.getElementById("pricing").remove(); return; }
+  if (!p.billing) { document.getElementById("pricing").remove(); document.getElementById("planCards").parentElement.remove(); return; }
   const mid = p.sizes.find((s) => s.cpu === 2 && s.memoryGiB === 4) || p.sizes[0];
-  document.getElementById("paygPrice").innerHTML = `${mid.perHourText}<span class="dim" style="font-size:15px">/hour</span>`;
+  document.getElementById("paygPrice").innerHTML = `${mid.perHourText}<span>/hour</span>`;
   document.getElementById("paygSpec").textContent = `per running hour, ${mid.cpu} CPU · ${mid.memoryGiB} GiB`;
   if (p.signupCredit > 0) {
     document.getElementById("bonusLine").textContent = `${p.signupCreditText} free credit on signup`;
-    document.getElementById("cta").textContent = `Get ${p.signupCreditText} free credit`;
+    document.getElementById("freeTag").textContent = `${p.signupCreditText} free`;
   }
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   document.getElementById("planCards").insertAdjacentHTML("beforeend", p.plans.map((x) => `
-    <div class="plan ${x.id === "pro" ? "hot" : ""}"><div class="row" style="justify-content:space-between"><b>${x.name}</b>${x.id === "pro" ? '<span class="tag">Most popular</span>' : ""}</div>
-      <div class="price">${x.priceText}<span class="dim" style="font-size:15px">/month</span></div><div class="dim">About ${x.perDayText} a day</div>
-      <ul><li>${x.hours} computer-hours a month (about ${x.hoursPerDay} a day)</li><li>Up to ${x.maxPcs} PCs, up to ${x.maxCpu} CPU · ${x.maxMemoryGiB} GiB each</li>
-      <li>AI bots, desktop, API</li><li>Extra hours ${x.extraHourText} each</li></ul>
-      <a class="btn ${x.id === "pro" ? "" : "ghost"}" href="/app?signup=1" style="justify-content:center;margin-top:12px">Get ${x.name}</a></div>`).join(""));
+    <div class="plan ${x.id === "pro" ? "hot" : ""}"><div class="head">${esc(x.name)}${x.id === "pro" ? '<span class="tag">Popular</span>' : ""}</div>
+      <div class="price">${esc(x.priceText)}<span>/month</span></div><div class="dim" style="font-size:13px">About ${esc(x.perDayText)} a day</div>
+      <ul><li>${x.hours} computer-hours a month</li><li>Up to ${x.maxPcs} PCs, ${x.maxCpu} CPU · ${x.maxMemoryGiB} GiB each</li>
+      <li>AI bots, desktop, API</li><li>Extra hours ${esc(x.extraHourText)} each</li></ul>
+      <a class="btn ${x.id === "pro" ? "" : "ghost"}" href="/app?signup=1">Get ${esc(x.name)}</a></div>`).join(""));
 });
 </script>
 </body>

@@ -262,7 +262,7 @@ $("toForgot").onclick = (e) => { e.preventDefault(); showAuth("forgot"); };
 document.querySelectorAll(".back").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showAuth("login"); }));
 const fields = (f) => Object.fromEntries(new FormData(f));
 async function enter(t, open) { token = t; localStorage.setItem("naav_token", t); history.replaceState(null, "", "/app"); await boot(open); }
-$("fLogin").onsubmit = async (e) => { e.preventDefault(); try { await enter((await api("POST", "/v1/auth/login", fields(e.target))).token, true); } catch (err) { $("authMsg").textContent = err.message; } };
+$("fLogin").onsubmit = async (e) => { e.preventDefault(); try { await enter((await api("POST", "/v1/auth/login", fields(e.target))).token); } catch (err) { $("authMsg").textContent = err.message; } };
 $("fSignup").onsubmit = async (e) => {
   e.preventDefault(); const creds = fields(e.target);
   try { const made = await api("POST", "/v1/auth/signup", creds); await enter((await api("POST", "/v1/auth/login", creds)).token); showKey(made.apiKey); }

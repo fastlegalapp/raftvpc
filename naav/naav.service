@@ -11,12 +11,14 @@ Environment=NAAV_HOST=127.0.0.1
 Environment=NAAV_PORT=8080
 Environment=NAAV_DB=/var/lib/naav/naav.db
 Environment=NAAV_VM=1
+# Each person's bot app (README, "Bot app on the Naav server"): the naav user is in the docker group.
+Environment=NAAV_HUB_DIR=/var/lib/naav/hubs
 ExecStart=/usr/bin/python3 -m naav
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/naav /home/naav/.config/raft /home/naav/.local/state
+ReadWritePaths=/var/lib/naav /home/naav/.config/raft /home/naav/.local/state -/home/naav/.docker
 
 [Install]
 WantedBy=multi-user.target

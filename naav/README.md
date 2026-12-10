@@ -86,11 +86,28 @@ and opens `https://<name>.<bots domain>/pair#code=…`. The bot app signs that
 browser in; any other visitor of the address has to pair, so the address alone
 is not access.
 
-Signing in (from the home page's Sign in, or the sign-in form) goes straight to
-the AI bots when this server offers them: a running bots PC opens at once, a
-stopped one is started, and with none Naav makes one (2 CPU, 4 GiB, 4 hours).
-`/app` itself still opens the dashboard, and the waiting screen has a button to
-go there instead.
+### Bot app on the Naav server (default)
+
+With `NAAV_BOTS_HUB=server` (the default), each person's bot app runs on the
+Naav server itself, not in a PC, so signing in opens it at once (from the home
+page's Sign in, the sign-in form, or "Open Naav" in the dashboard). Nothing is
+made until then: the first sign-in starts that person's bot app (a few minutes
+the very first time, while the image builds), and later ones open it straight
+away. **A PC is made only when a bot needs a computer**: the bot app asks Naav's
+Boat-compatible API with the key "Naav bots", and those PCs are billed like any
+other. The bot app itself is not billed.
+
+Each bot app is a Docker Compose stack (`naavhub-<id>`) bound to `127.0.0.1` at
+a port from `NAAV_HUB_PORT_BASE` (default 9400) up; its settings live in
+`NAAV_HUB_DIR` (default `naav/hubs/`, readable by the Naav user only) and its data
+in the stack's own Docker volume. Disabling an account stops its bot app and
+keeps the data.
+
+Needs on the Naav server: Docker with the Compose plugin and git, usable by
+Naav's user (`usermod -aG docker naav`; `naav.service` already points
+`NAAV_HUB_DIR` at `/var/lib/naav/hubs`), and memory for the bot apps (plan on about 0.5–1 GB each while
+running). Set `NAAV_BOTS_HUB=pc` to keep the older way, where the bot app runs
+inside a PC.
 
 Setup:
 
@@ -121,6 +138,8 @@ naav.example.com {
 | --- | --- | --- |
 | `NAAV_BOTS_DOMAIN` | empty (feature off) | parent domain of the bot addresses |
 | `NAAV_BOTS_REPO` / `NAAV_BOTS_REF` | our fork / `main` | source of the bot server's Compose files |
+| `NAAV_BOTS_HUB` | `server` | where each person's bot app runs: `server` or `pc` |
+| `NAAV_HUB_DIR` / `NAAV_HUB_PORT_BASE` | `naav/hubs` / `9400` | bot app settings folder and first port |
 | `NAAV_BOTS_IMAGE` | `ghcr.io/milind-soni/openmausbot:latest` | base image of the bot server |
 
 The PC needs internet access for the first setup (image pull, engine install);

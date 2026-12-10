@@ -117,6 +117,16 @@ CREATE TABLE IF NOT EXISTS servers (
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hubs (
+    id TEXT PRIMARY KEY,                     -- each person's bot app on this server
+    user_id TEXT NOT NULL UNIQUE,
+    host TEXT NOT NULL UNIQUE,
+    port INTEGER NOT NULL UNIQUE,
+    status TEXT NOT NULL,                    -- starting, running, failed, stopped
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,                    -- set by admins in the dashboard
     value TEXT NOT NULL

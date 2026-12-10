@@ -73,6 +73,7 @@
 <div id="shell" class="shell hidden">
   <aside>
     <a class="brand" href="/"><svg viewBox="0 0 32 32" fill="none"><path d="M4 19h24l-4 6H8z" fill="#4fb3a9"/><path d="M16 4v13M16 5l8 11h-8" stroke="#e7eaf0" stroke-width="2" stroke-linejoin="round"/></svg>Naav</a>
+    <a href="#" id="openNaav" class="hidden">⛵ Open Naav</a>
     <a href="#pcs" data-view="pcs">▣ PCs</a>
     <a href="#terminal" data-view="terminal">❯ Terminal &amp; files</a>
     <a href="#billing" data-view="billing">◈ Billing</a>
@@ -287,12 +288,25 @@ async function refreshMe() {
 // Signing in opens the person's AI bots: a running bots PC opens at once, a stopped one is started,
 // and with none one is made. Anything that stops it (no bots on this server, no balance) leaves them on the dashboard.
 let launching = false;
+$("openNaav").onclick = (e) => { e.preventDefault(); launchBots(); };
 $("launchDash").onclick = () => { launching = false; $("launch").classList.add("hidden"); $("shell").classList.remove("hidden"); };
 async function launchBots() {
   if (!me.botsAvailable) return false;
   launching = true;
   $("shell").classList.add("hidden"); $("auth").classList.add("hidden"); $("launch").classList.remove("hidden");
   const say = (text) => { $("launchMsg").textContent = text; };
+  if (me.botsOnServer) {  // the bot app runs on Naav's server; its bots get PCs only when they need one
+    try {
+      while (launching) {
+        const hub = await api("POST", "/v1/bots/open");
+        if (hub.link) { say("Signing you in to Naav…"); if (launching) location = hub.link; return true; }
+        if (hub.status === "failed") throw new Error(hub.error || "Your AI bots could not start. Try again in a minute.");
+        say("Getting Naav ready. The very first time takes a few minutes.");
+        await new Promise((r) => setTimeout(r, 4000));
+      }
+    } catch (err) { say(err.message); $("launchDash").textContent = "Go to dashboard"; launching = false; }
+    return true;
+  }
   const order = { running: 0, starting: 1, creating: 1, stopped: 2 };
   const started = Date.now();
   try {
@@ -325,7 +339,7 @@ async function boot(open) {
   try { await refreshMe(); } catch { return; }
   $("auth").classList.add("hidden"); $("shell").classList.remove("hidden");
   const opts = (n, unit) => Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1} ${unit}</option>`).join("");
-  $("pcCpu").innerHTML = opts(me.limits.maxCpu, "CPU"); $("pcMem").innerHTML = opts(me.limits.maxMemoryGiB, "GiB"); $("pcMem").value = Math.min(2, me.limits.maxMemoryGiB); $("pcTypeWrap").classList.toggle("hidden", !me.botsAvailable);
+  $("pcCpu").innerHTML = opts(me.limits.maxCpu, "CPU"); $("pcMem").innerHTML = opts(me.limits.maxMemoryGiB, "GiB"); $("pcMem").value = Math.min(2, me.limits.maxMemoryGiB); $("pcTypeWrap").classList.toggle("hidden", !me.botsAvailable || me.botsOnServer); $("openNaav").classList.toggle("hidden", !me.botsOnServer);
   [...$("pcTtl").options].forEach((o) => (o.disabled = +o.value > me.limits.maxTtl));
   priceHint(); go(location.hash.slice(1) || "pcs");
   if (open || q.get("open") === "bots") { history.replaceState(null, "", "/app"); await launchBots(); }

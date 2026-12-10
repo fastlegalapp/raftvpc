@@ -483,6 +483,65 @@ class AiBots(Base):
         )
 
 
+class BotsOnServer(Base):
+    """Signing in opens the bot app at once: it runs on Naav's server, not in a PC."""
+
+    overrides = {"bots_domain": "bots.test"}
+
+    def open(self, client):
+        for _ in range(100):
+            hub = client.request("POST", "/v1/bots/open")
+            if "link" in hub:
+                return hub
+            self.assertEqual(hub["status"], "starting")
+            time.sleep(0.05)
+        self.fail(f"the bot app never started: {hub}")
+
+    def test_bot_app_opens_without_a_pc(self):
+        ana = self.user("ana@example.com")
+        self.assertTrue(ana.me()["botsOnServer"])
+        self.assertEqual(ana.request("GET", "/v1/bots"), {"status": "none"})
+        hub = self.open(ana)
+        host = hub["url"].removeprefix("https://")
+        self.assertTrue(host.endswith(".bots.test"))
+        self.assertRegex(hub["link"], rf"^https://{re.escape(host)}/pair#code=[A-Z0-9-]+$")
+        # No PC was made: the bots ask for one through the Boat API when they need it,
+        # with the key made for the bot app.
+        self.assertEqual(ana.request("GET", "/v1/pcs")["pcs"], [])
+        keys = [k["name"] for k in ana.request("GET", "/v1/keys")["keys"]]
+        self.assertEqual(keys.count("Naav bots"), 1)
+        row = self.service.hub_row(ana.me()["id"])
+        token = self.service.hubs.servers[row["id"]][1]["token"]
+        self.assertEqual(self.service.hubs.servers[row["id"]][1]["boat_api"], self.url + "/api/v1")
+        request = urllib.request.Request(
+            self.url + "/api/v1/sandboxes", data=b"{}", method="POST",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )  # fmt: skip
+        with urllib.request.urlopen(request) as response:
+            self.assertIn(response.status, (201, 202))
+        self.assertEqual(len(ana.request("GET", "/v1/pcs")["pcs"]), 1)
+        # Its address reaches the bot app; Caddy may get a certificate for it.
+        request = urllib.request.Request(self.url + "/", headers={"Host": host})
+        with urllib.request.urlopen(request) as response:
+            self.assertIn(b"Naav bots", response.read())
+        self.assertEqual(
+            urllib.request.urlopen(f"{self.url}/v1/tls/allowed?domain={host}").status, 200
+        )
+        # Opening again reuses it, and one that stopped answering is started again.
+        self.assertEqual(self.open(ana)["url"], hub["url"])
+        self.service.hubs.stop(row["id"])
+        again = self.open(ana)
+        self.assertEqual(again["url"], hub["url"])
+        self.assertEqual(self.service.store.one("SELECT COUNT(*) AS n FROM hubs")["n"], 1)
+
+    def test_people_get_their_own_bot_app(self):
+        one, two = self.user("one@example.com"), self.user("two@example.com")
+        a, b = self.open(one), self.open(two)
+        self.assertNotEqual(a["url"], b["url"])
+        ports = [r["port"] for r in self.service.store.all("SELECT port FROM hubs")]
+        self.assertEqual(len(set(ports)), len(ports))
+
+
 class Verification(Base):
     overrides = {"require_verify": True}
 

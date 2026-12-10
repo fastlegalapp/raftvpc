@@ -18,6 +18,8 @@ from .desktop import Desktops
 from .errors import ApiError
 from .plans import PLANS, month, next_reset, per_day, weight
 from .guest import BOTS_PORT, Guest
+from . import hubs
+from .hubs import free
 from .whatsapp import Alerts
 
 PBKDF2_ROUNDS = 310_000
@@ -93,6 +95,10 @@ class Service:
             backend, config, start=lambda handle, port: backend.forward(handle, BOTS_PORT, port)
         )
         self.provisioning = set()  # pc ids with a setup thread running
+        # Each person's bot app on this server (hubs.py), and the ones being started now.
+        self.hubs = hubs.build(config)
+        self.hub_lock = threading.Lock()
+        self.hub_starting = set()
 
     def fmt(self, micro):
         return money(micro, self.config["currency"])
@@ -318,6 +324,7 @@ class Service:
             "billing": self.config["billing"],
             "symbol": symbol(self.config["currency"]),
             "botsAvailable": bool(self.config["bots_domain"]),
+            "botsOnServer": self.hub_mode(),
             "plan": self.plan_view(user),
         }
 
@@ -875,6 +882,104 @@ class Service:
         self.store.audit(user["id"], "pc.bots_open", {"pc": pc_id})
         return {"url": f"https://{row['bots_host']}/pair#code={code}"}
 
+    # ------------------------------------------------------------ bot app on this server
+    HUB_KEY = "Naav bots"
+
+    def hub_mode(self):
+        return bool(self.config["bots_domain"]) and self.config["bots_hub"] == "server"
+
+    def hub_view(self, row):
+        if row is None:
+            return {"status": "none"}
+        view = {"status": row["status"], "url": f"https://{row['host']}"}
+        if row["status"] == "failed" and row["error"]:
+            view["error"] = row["error"]
+        return view
+
+    def hub_row(self, user_id):
+        return self.store.one("SELECT * FROM hubs WHERE user_id = ?", user_id)
+
+    def my_hub(self, user):
+        if not self.hub_mode():
+            raise ApiError(503, "bots_off", "AI bots are not set up on this server yet")
+        return self.hub_view(self.hub_row(user["id"]))
+
+    def hub_port(self):
+        taken = {r["port"] for r in self.store.all("SELECT port FROM hubs")}
+        port = self.config["hub_port_base"]
+        while port in taken or not free(port) or not free(port + 1):
+            port += 2  # the stack may use the next port for its webhooks
+        return port
+
+    def mark_hub(self, hub_id, status, error=None):
+        self.store.run(
+            "UPDATE hubs SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+            status, error, now(), hub_id,
+        )  # fmt: skip
+        return self.store.one("SELECT * FROM hubs WHERE id = ?", hub_id)
+
+    def open_hub(self, user):
+        """The person's bot app: started on first use, with a one-time sign-in link once it
+        answers. It runs on this server; its bots get PCs only when they need a computer."""
+        if not self.hub_mode():
+            raise ApiError(503, "bots_off", "AI bots are not set up on this server yet")
+        if self.config["require_verify"] and not user["verified"]:
+            raise ApiError(403, "verify_email", "confirm your email first; check your inbox")
+        with self.hub_lock:
+            row = self.hub_row(user["id"])
+            if row is None:
+                slug = "".join(secrets.choice(BOAT_ALPHABET) for _ in range(10))
+                hub_id = new_id("hub")
+                self.store.run(
+                    "INSERT INTO hubs (id, user_id, host, port, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 'starting', ?, ?)",
+                    hub_id, user["id"], f"{slug}.{self.config['bots_domain']}", self.hub_port(), now(), now(),
+                )  # fmt: skip
+                row = self.hub_row(user["id"])
+            elif row["status"] == "running" and not self.hubs.alive(row["id"], row["port"]):
+                row = self.mark_hub(row["id"], "starting")
+            elif row["status"] in ("failed", "stopped"):
+                row = self.mark_hub(row["id"], "starting")
+            if row["status"] == "starting" and row["id"] not in self.hub_starting:
+                self.hub_starting.add(row["id"])
+                threading.Thread(target=self.start_hub, args=(user, row), daemon=True).start()
+        if row["status"] != "running":
+            return self.hub_view(row)
+        try:
+            code = self.hubs.pairing_code(row["id"])
+        except ApiError:
+            with self.hub_lock:
+                self.mark_hub(row["id"], "stopped")
+            return self.open_hub(user)  # not answering: start it again
+        self.store.audit(user["id"], "bots.open", {"hub": row["id"]})
+        return {**self.hub_view(row), "link": f"https://{row['host']}/pair#code={code}"}
+
+    def start_hub(self, user, row):
+        try:
+            self.store.run(
+                "DELETE FROM api_keys WHERE user_id = ? AND name = ?", user["id"], self.HUB_KEY
+            )
+            token = self.issue_key(user["id"], self.HUB_KEY, "api")
+            self.hubs.start(
+                row["id"], port=row["port"], host=row["host"],
+                boat_api=self.config["public_url"] + "/api/v1", token=token,
+            )  # fmt: skip
+            self.mark_hub(row["id"], "running")
+        except ApiError as error:
+            self.mark_hub(row["id"], "failed", error.message)
+        except Exception as error:  # never leave it "starting" for good
+            self.mark_hub(row["id"], "failed", f"the bot app could not start: {error}")
+        finally:
+            self.hub_starting.discard(row["id"])
+
+    def hub_target(self, host):
+        """The running bot app at this host name, if any."""
+        if not host or not self.config["bots_domain"]:
+            return None
+        return self.store.one(
+            "SELECT * FROM hubs WHERE host = ? AND status = 'running'", host.lower()
+        )
+
     def bots_target(self, host):
         """The running PC that serves AI bots at this host name, if any."""
         if not host or not self.config["bots_domain"]:
@@ -1278,6 +1383,13 @@ class Service:
                     except ApiError:
                         pass
                     self.settle(pc, "deleted" if pc["disposable"] else "stopped")
+                hub = self.hub_row(target_id)
+                if hub and hub["status"] != "stopped":
+                    try:
+                        self.hubs.stop(hub["id"])
+                    except ApiError:
+                        pass
+                    self.mark_hub(hub["id"], "stopped")
         if "maxPcs" in body:
             self.store.run(
                 "UPDATE users SET max_pcs = ? WHERE id = ?",

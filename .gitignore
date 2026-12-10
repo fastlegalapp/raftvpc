@@ -6,3 +6,4 @@ dist/
 website/.e2e/
 
 naav/*.db*
+naav/hubs/

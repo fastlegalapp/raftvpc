@@ -41,6 +41,8 @@ ROUTES = [
     ("GET", r"/v1/keys", "keys"),
     ("POST", r"/v1/keys", "key_create"),
     ("DELETE", r"/v1/keys/(?P<key>key_[0-9a-f]+)", "key_delete"),
+    ("GET", r"/v1/bots", "hub"),
+    ("POST", r"/v1/bots/open", "hub_open"),
     ("GET", r"/v1/pcs", "pcs"),
     ("POST", r"/v1/pcs", "pc_create"),
     ("GET", rf"/v1/pcs/{P}", "pc_get"),
@@ -228,9 +230,12 @@ class Handler(BaseHTTPRequestHandler):
         through unchanged; it trusts the PC's gateway, where this tunnel arrives,
         to vouch for HTTPS.
         """
+        hub = self.service.hub_target(host)
+        if hub:
+            return self.relay(hub["port"], keep_headers=True)
         row = self.service.bots_target(host)
         if not row:
-            body = b"<p>No running AI bots here. Start the PC from your Naav dashboard.</p>"
+            body = b"<p>No running AI bots here. Open them by signing in to Naav.</p>"
             return self.respond(404, body, "text/html; charset=utf-8")
         tunnels = self.service.bots_tunnels
         try:
@@ -355,6 +360,12 @@ class Handler(BaseHTTPRequestHandler):
     def r_key_delete(self, user, query, key):
         return self.service.delete_key(user, key)
 
+    def r_hub(self, user, query):
+        return self.service.my_hub(user)
+
+    def r_hub_open(self, user, query):
+        return self.service.open_hub(user)
+
     def r_pcs(self, user, query):
         return {"pcs": self.service.list_pcs(user)}
 
@@ -387,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
         domain = (query.get("domain") or [""])[0].lower()
         if self.service.store.one(
             "SELECT 1 AS ok FROM pcs WHERE bots_host = ? AND status != 'deleted'", domain
-        ):
+        ) or self.service.store.one("SELECT 1 AS ok FROM hubs WHERE host = ?", domain):
             return {"ok": True}
         raise ApiError(404, "unknown_host", "not a Naav host")
 

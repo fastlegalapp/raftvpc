@@ -5,6 +5,7 @@ NAAV_BACKEND=mock python3 -m naav       # no hosts, for development and demos
 """
 
 import html
+import mimetypes
 import json
 import re
 import socket
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import config as settings
@@ -88,6 +90,13 @@ CREATED = {"signup", "key_create", "pc_create", "order_create"}
 PAGES = {"/": "landing.html", "/app": "app.html", "/docs": "docs.html"}
 STATIC = re.compile(r"^/static/([a-z0-9-]+\.(css|js))$")
 DESKTOP = re.compile(r"^/d/([A-Za-z0-9_-]{20,64})(/.*)?$")
+# Desktop link pages (/d/...) show inside the bot app's computer panel, as the PC's own noVNC page always
+# could; the link's token is the access, so framing them adds nothing a holder of the link lacks.
+FRAMABLE = {"X-Frame-Options": None}
+NOVNC = re.compile(r"^/novnc/((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)$")
+NOVNC_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json",
+               ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".mp3": "audio/mpeg",
+               ".oga": "audio/ogg", ".ogg": "audio/ogg", ".woff": "font/woff", ".woff2": "font/woff2"}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
@@ -121,9 +130,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for name, value in {**SECURITY_HEADERS, **(extra or {})}.items():
-            self.send_header(name, value)
+        # extra overrides these defaults; a value of None leaves that header out
+        for name, value in {"Cache-Control": "no-store", **SECURITY_HEADERS, **(extra or {})}.items():
+            if value is not None:
+                self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -166,6 +176,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, body, f"{kind}; charset=utf-8")
         if method == "GET" and url.path == "/healthz":
             return self.send_json(200, {"ok": True, "version": VERSION})
+        novnc = NOVNC.match(url.path)
+        if method == "GET" and novnc and self.novnc_file(novnc.group(1)):
+            return self.serve_novnc(novnc.group(1))
         desktop = DESKTOP.match(url.path)
         if desktop:
             return self.proxy_desktop(desktop.group(1), desktop.group(2) or "/", url.query)
@@ -366,17 +379,40 @@ class Handler(BaseHTTPRequestHandler):
         state, detail = self.service.desktops.resolve(token)
         if state is None:
             body = b"<p>This desktop link expired. Open the desktop again to get a new one.</p>"
-            return self.respond(403, body, "text/html; charset=utf-8")
+            return self.respond(403, body, "text/html; charset=utf-8", FRAMABLE)
         if state == "starting":
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 return self.respond(503, b"desktop is starting", "text/plain")
-            return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8")
+            return self.respond(200, STARTING_PAGE, "text/html; charset=utf-8", FRAMABLE)
         if state == "failed":
             body = f"<p>The desktop could not start: {html.escape(detail)}</p>".encode()
-            return self.respond(502, body, "text/html; charset=utf-8")
+            return self.respond(502, body, "text/html; charset=utf-8", FRAMABLE)
         port = detail
+        if path in ("/", "/vnc.html") and self.command in ("GET", "HEAD") and self.novnc_file("vnc.html"):
+            # The viewer page from Naav's own copy; its files load from /novnc/, shared and cached across
+            # links, so only the WebSocket (path=d/<token>/websockify) goes through the PC's tunnel.
+            page = self.novnc_file("vnc.html").read_bytes()
+            page = page.replace(b"<head>", b'<head>\n    <base href="/novnc/">', 1)
+            return self.respond(200, page, "text/html; charset=utf-8", FRAMABLE)
         self.path = f"{path}{'?' + query if query else ''}"
         self.relay(port)
+
+    def novnc_file(self, rel):
+        root = self.service.config.get("novnc_dir")
+        if not root:
+            return None
+        base = Path(root).resolve()
+        target = (base / rel).resolve()
+        if base not in target.parents or not target.is_file():
+            return None
+        return target
+
+    def serve_novnc(self, rel):
+        target = self.novnc_file(rel)
+        kind = NOVNC_TYPES.get(target.suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if kind.startswith("text/") or kind == "application/json":
+            kind += "; charset=utf-8"
+        return self.respond(200, target.read_bytes(), kind, {"Cache-Control": "public, max-age=86400"})
 
     def do_GET(self):
         self.dispatch("GET")

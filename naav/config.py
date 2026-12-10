@@ -118,6 +118,9 @@ def load():
         "hub_port_base": env_int("NAAV_HUB_PORT_BASE", 9400),
         # Desktop
         "desktop_idle": env_int("NAAV_DESKTOP_IDLE", 1800),
+        # A local copy of the PCs' noVNC web files (same version). Set, Naav serves them itself at
+        # /novnc/ with caching, and only the desktop page and its WebSocket go through the PC's tunnel.
+        "novnc_dir": os.environ.get("NAAV_NOVNC_DIR", ""),
         "desktop_ports": (
             env_int("NAAV_DESKTOP_PORT_MIN", 47000),
             env_int("NAAV_DESKTOP_PORT_MAX", 47999),
